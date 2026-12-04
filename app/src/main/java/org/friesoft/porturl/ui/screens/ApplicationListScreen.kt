@@ -92,6 +92,7 @@ import org.friesoft.porturl.R
 import org.friesoft.porturl.client.model.Application
 import org.friesoft.porturl.client.model.Category
 import org.friesoft.porturl.data.auth.IsolatedAuthManager
+import org.friesoft.porturl.data.model.LayoutMode
 import org.friesoft.porturl.ui.navigation.Navigator
 import org.friesoft.porturl.ui.navigation.Routes
 import org.friesoft.porturl.ui.utils.HapticEffect
@@ -187,7 +188,7 @@ fun ApplicationListRoute(
 
     ApplicationListScreen(
         uiState = uiState,
-        layoutMode = userPreferences?.layoutMode ?: org.friesoft.porturl.data.model.LayoutMode.GRID,
+        layoutMode = userPreferences?.layoutMode ?: LayoutMode.GRID,
         onCategoryDragEnd = viewModel::moveCategory,
         onMoveApplication = viewModel::moveApplication,
         onRefresh = viewModel::refreshData,
@@ -225,7 +226,7 @@ fun ApplicationListRoute(
 @Composable
 fun ApplicationListScreen(
     uiState: ApplicationListState,
-    layoutMode: org.friesoft.porturl.data.model.LayoutMode,
+    layoutMode: LayoutMode,
     onCategoryDragEnd: (fromCatId: Long, targetCategoryIndex: Int) -> Unit,
     onMoveApplication: (appId: Long, fromCatId: Long, toCatId: Long, targetIndexInCat: Int) -> Unit,
     onRefresh: () -> Unit,
@@ -507,6 +508,42 @@ fun ApplicationListScreen(
                                 frozenAppBounds = null
                             }
 
+                            val categoriesToShow = sortedCategories.filter { groupedItems.containsKey(it) }
+                            val renderCategory: @Composable (Category, Modifier, Modifier) -> Unit = { category, baseModifier, animateModifier ->
+                                val applications = groupedItems[category].orEmpty()
+                                CategoryColumn(
+                                    category = category,
+                                    applications = applications,
+                                    layoutMode = layoutMode,
+                                    dropTargetInfo = dropTargetInfo,
+                                    draggingItem = draggingItem,
+                                    menuOpenAppId = menuOpenAppId,
+                                    menuOpenOffset = menuOpenOffset,
+                                    onMenuDismiss = { menuOpenAppId = null },
+                                    onAppMenuOpen = { key, offset ->
+                                        menuOpenAppId = key
+                                        menuOpenOffset = offset
+                                    },
+                                    onCategoryClick = onCategoryClick,
+                                    onDeleteCategory = { itemToDelete = "Category" to category.id },
+                                    onApplicationClick = onApplicationClick,
+                                    onDeleteApplication = { app -> itemToDelete = "Application" to app.id },
+                                    onAppDragStart = onDragStart,
+                                    onCategoryDragStart = onCategoryDragStart,
+                                    onDrag = onDrag,
+                                    onDragEnd = onDragEnd,
+                                    onAppBoundsChanged = { key, rect -> applicationBounds[key] = rect },
+                                    translucentBackground = translucentBackground,
+                                    onOpenAppUrl = onOpenAppUrl,
+                                    isolatedAuthManager = isolatedAuthManager,
+                                    modifier = baseModifier
+                                        .onGloballyPositioned { coords ->
+                                            category.id?.let { id -> categoryBounds[id] = coords.boundsInRoot() }
+                                        }
+                                        .then(animateModifier)
+                                )
+                            }
+
                             if (windowWidthSize == WindowWidthSizeClass.Compact) {
                                 LazyColumn(
                                     state = listState,
@@ -514,41 +551,8 @@ fun ApplicationListScreen(
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
-                                    val categoriesToShow = sortedCategories.filter { groupedItems.containsKey(it) }
                                     itemsIndexed(categoriesToShow, key = { _, cat -> "cat_${cat.id}" }) { _, category ->
-                                        val applications = groupedItems[category].orEmpty()
-                                        CategoryColumn(
-                                            category = category,
-                                            applications = applications,
-                                            layoutMode = layoutMode,
-                                            dropTargetInfo = dropTargetInfo,
-                                            draggingItem = draggingItem,
-                                            menuOpenAppId = menuOpenAppId,
-                                            menuOpenOffset = menuOpenOffset,
-                                            onMenuDismiss = { menuOpenAppId = null },
-                                            onAppMenuOpen = { key, offset ->
-                                                menuOpenAppId = key
-                                                menuOpenOffset = offset
-                                            },
-                                            onCategoryClick = onCategoryClick,
-                                            onDeleteCategory = { itemToDelete = "Category" to category.id },
-                                            onApplicationClick = onApplicationClick,
-                                            onDeleteApplication = { app -> itemToDelete = "Application" to app.id },
-                                            onAppDragStart = onDragStart,
-                                            onCategoryDragStart = onCategoryDragStart,
-                                            onDrag = onDrag,
-                                            onDragEnd = onDragEnd,
-                                            onAppBoundsChanged = { key, rect -> applicationBounds[key] = rect },
-                                            translucentBackground = translucentBackground,
-                                            onOpenAppUrl = onOpenAppUrl,
-                                            isolatedAuthManager = isolatedAuthManager,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .onGloballyPositioned { coords ->
-                                                    category.id?.let { id -> categoryBounds[id] = coords.boundsInRoot() }
-                                                }
-                                                .animateItem()
-                                        )
+                                        renderCategory(category, Modifier.fillMaxWidth(), Modifier.animateItem())
                                     }
                                 }
                             } else {
@@ -560,40 +564,8 @@ fun ApplicationListScreen(
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                                     verticalItemSpacing = 16.dp
                                 ) {
-                                    val categoriesToShow = sortedCategories.filter { groupedItems.containsKey(it) }
                                     itemsIndexed(categoriesToShow, key = { _, cat -> "cat_${cat.id}" }) { _, category ->
-                                        val applications = groupedItems[category].orEmpty()
-                                        CategoryColumn(
-                                            category = category,
-                                            applications = applications,
-                                            layoutMode = layoutMode,
-                                            dropTargetInfo = dropTargetInfo,
-                                            draggingItem = draggingItem,
-                                            menuOpenAppId = menuOpenAppId,
-                                            menuOpenOffset = menuOpenOffset,
-                                            onMenuDismiss = { menuOpenAppId = null },
-                                            onAppMenuOpen = { key, offset ->
-                                                menuOpenAppId = key
-                                                menuOpenOffset = offset
-                                            },
-                                            onCategoryClick = onCategoryClick,
-                                            onDeleteCategory = { itemToDelete = "Category" to category.id },
-                                            onApplicationClick = onApplicationClick,
-                                            onDeleteApplication = { app -> itemToDelete = "Application" to app.id },
-                                            onAppDragStart = onDragStart,
-                                            onCategoryDragStart = onCategoryDragStart,
-                                            onDrag = onDrag,
-                                            onDragEnd = onDragEnd,
-                                            onAppBoundsChanged = { key, rect -> applicationBounds[key] = rect },
-                                            translucentBackground = translucentBackground,
-                                            onOpenAppUrl = onOpenAppUrl,
-                                            isolatedAuthManager = isolatedAuthManager,
-                                            modifier = Modifier
-                                                .onGloballyPositioned { coords ->
-                                                    category.id?.let { id -> categoryBounds[id] = coords.boundsInRoot() }
-                                                }
-                                                .animateItem()
-                                        )
+                                        renderCategory(category, Modifier, Modifier.animateItem())
                                     }
                                 }
                             }
@@ -697,11 +669,28 @@ fun ApplicationListScreen(
     }
 }
 
+private fun Modifier.onSecondaryClick(
+    key: Any?,
+    onClick: (Offset) -> Unit
+): Modifier = pointerInput(key) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            if (event.type == PointerEventType.Press &&
+                (event.buttons.isSecondaryPressed || event.buttons.isTertiaryPressed)
+            ) {
+                onClick(event.changes.first().position)
+                event.changes.forEach { it.consume() }
+            }
+        }
+    }
+}
+
 @Composable
 private fun CategoryColumn(
     category: Category,
     applications: List<Application>,
-    layoutMode: org.friesoft.porturl.data.model.LayoutMode,
+    layoutMode: LayoutMode,
     dropTargetInfo: DropTarget?,
     draggingItem: DraggingItem?,
     menuOpenAppId: String?,
@@ -724,10 +713,10 @@ private fun CategoryColumn(
 ) {
     val isDropTarget = dropTargetInfo?.categoryId == category.id
     val borderDp by animateDpAsState(if (isDropTarget) 2.dp else 0.dp, label = "DropTargetBorder")
-    val context = LocalContext.current
     val color = MaterialTheme.colorScheme.primaryContainer
 
     val isAlphabetical = category.applicationSortMode == Category.ApplicationSortMode.ALPHABETICAL
+    val isGrid = layoutMode == LayoutMode.GRID
 
     Column(
         modifier = modifier.border(borderDp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium),
@@ -748,7 +737,7 @@ private fun CategoryColumn(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(if (layoutMode == org.friesoft.porturl.data.model.LayoutMode.GRID) 16.dp else 8.dp)
+                .padding(if (isGrid) 16.dp else 8.dp)
         ) {
             val density = LocalDensity.current
             val spacing = 16.dp
@@ -759,7 +748,7 @@ private fun CategoryColumn(
             val numColumns = ((widthPx + spacingPx) / (minItemSizePx + spacingPx)).toInt().coerceAtLeast(1)
             val itemWidthPx = ((widthPx - (spacingPx * (numColumns - 1))) / numColumns) - 0.5f
             val itemWidth = with(density) { itemWidthPx.toDp() }
-            
+
             val displayItems = remember(applications, dropTargetInfo, draggingItem) {
                 val items = applications.map { CategoryDisplayItem.App(it) }.toMutableList<CategoryDisplayItem>()
                 if (dropTargetInfo != null && dropTargetInfo.categoryId == category.id) {
@@ -769,198 +758,113 @@ private fun CategoryColumn(
                 items
             }
 
-            if (layoutMode == org.friesoft.porturl.data.model.LayoutMode.GRID) {
+            val renderItems: @Composable () -> Unit = {
+                displayItems.forEach { item ->
+                    when (item) {
+                        is CategoryDisplayItem.Placeholder -> {
+                            key("placeholder") {
+                                Box(
+                                    modifier = if (isGrid) {
+                                        Modifier.width(itemWidth)
+                                    } else {
+                                        Modifier.fillMaxWidth().height(56.dp)
+                                    }
+                                )
+                            }
+                        }
+                        is CategoryDisplayItem.App -> {
+                            val application = item.application
+                            key(application.id) {
+                                val appKey = "app_${category.id}_${application.id}"
+                                var itemBounds by remember(application.id) { mutableStateOf(Offset.Zero) }
+                                var itemSize by remember(application.id) { mutableStateOf(IntSize.Zero) }
+                                val isDraggedItem = draggingItem?.key == appKey
+                                val isVisualDrag = isDraggedItem && draggingItem.isVisualDragStarted
+                                val alphaModifier = if (isVisualDrag) Modifier.alpha(0f) else Modifier
+                                val isMenuOpen = menuOpenAppId == appKey || (isDraggedItem && !isVisualDrag)
+
+                                Box(
+                                    modifier = (if (isGrid) Modifier.width(itemWidth) else Modifier.fillMaxWidth())
+                                        .then(alphaModifier)
+                                        .onGloballyPositioned {
+                                            if (!isVisualDrag) {
+                                                itemBounds = it.boundsInRoot().topLeft
+                                                itemSize = it.size
+                                                onAppBoundsChanged(appKey, it.boundsInRoot())
+                                                if (application.isLinked == true) {
+                                                    application.url?.let { url -> isolatedAuthManager.preWarm(url) }
+                                                }
+                                            }
+                                        }
+                                        .onSecondaryClick(appKey) { position ->
+                                            onAppMenuOpen(appKey, position)
+                                        }
+                                        .pointerInput(application, category, isAlphabetical, isGrid) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = { offset ->
+                                                    val previewModifier = if (isGrid) {
+                                                        Modifier.size(
+                                                            with(density) { itemSize.width.toDp() },
+                                                            with(density) { itemSize.height.toDp() }
+                                                        )
+                                                    } else {
+                                                        Modifier.width(with(density) { itemSize.width.toDp() })
+                                                    }
+                                                    val composable: @Composable () -> Unit = {
+                                                        ApplicationItem(
+                                                            application = application,
+                                                            layoutMode = layoutMode,
+                                                            color = color,
+                                                            translucentBackground = translucentBackground,
+                                                            modifier = previewModifier
+                                                        )
+                                                    }
+                                                    onAppDragStart(application, category, appKey, itemBounds + offset, offset, itemSize, composable)
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    onDrag(dragAmount)
+                                                },
+                                                onDragEnd = onDragEnd,
+                                                onDragCancel = onDragEnd
+                                            )
+                                        }
+                                ) {
+                                    ApplicationItem(
+                                        application = application,
+                                        layoutMode = layoutMode,
+                                        onClick = { onOpenAppUrl(application) },
+                                        onEditClick = { onApplicationClick(application) },
+                                        onDeleteClick = { onDeleteApplication(application) },
+                                        modifier = if (isGrid) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+                                        color = color,
+                                        translucentBackground = translucentBackground,
+                                        isMenuOpen = isMenuOpen,
+                                        menuOffset = menuOpenOffset,
+                                        onDismissMenu = onMenuDismiss,
+                                        enabled = !isDraggedItem
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (isGrid) {
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(spacing),
                     verticalArrangement = Arrangement.spacedBy(spacing)
                 ) {
-                    displayItems.forEach { item ->
-                        when (item) {
-                            is CategoryDisplayItem.Placeholder -> {
-                                key("placeholder") {
-                                    Box(modifier = Modifier.width(itemWidth))
-                                }
-                            }
-                            is CategoryDisplayItem.App -> {
-                                val application = item.application
-                                key(application.id) {
-                                    val appKey = "app_${category.id}_${application.id}"
-                                    var itemBounds by remember(application.id) { mutableStateOf(Offset.Zero) }
-                                    var itemSize by remember(application.id) { mutableStateOf(IntSize.Zero) }
-                                    val isDraggedItem = draggingItem?.key == appKey
-                                    val isVisualDrag = isDraggedItem && draggingItem.isVisualDragStarted
-                                    val alphaModifier = if (isVisualDrag) Modifier.alpha(0f) else Modifier
-                                    val isMenuOpen = menuOpenAppId == appKey || (isDraggedItem && !isVisualDrag)
-
-                                    Box(
-                                        modifier = Modifier
-                                            .width(itemWidth)
-                                            .then(alphaModifier)
-                                            .onGloballyPositioned {
-                                                if (!isVisualDrag) {
-                                                    itemBounds = it.boundsInRoot().topLeft
-                                                    itemSize = it.size
-                                                    onAppBoundsChanged(appKey, it.boundsInRoot())
-                                                    if (application.isLinked == true) {
-                                                        application.url?.let { url -> isolatedAuthManager.preWarm(url) }
-                                                    }
-                                                }
-                                            }
-                                            .pointerInput(appKey) {
-                                                awaitPointerEventScope {
-                                                    while (true) {
-                                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                        if (event.type == PointerEventType.Press && 
-                                                            (event.buttons.isSecondaryPressed || event.buttons.isTertiaryPressed)) {
-                                                            onAppMenuOpen(appKey, event.changes.first().position)
-                                                            event.changes.forEach { it.consume() }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            .pointerInput(application, category, isAlphabetical) {
-                                                detectDragGesturesAfterLongPress(
-                                                    onDragStart = { offset ->
-                                                        val composable: @Composable () -> Unit = {
-                                                            ApplicationGridItem(
-                                                                application = application,
-                                                                onClick = {},
-                                                                onEditClick = {},
-                                                                onDeleteClick = {},
-                                                                color = color,
-                                                                translucentBackground = translucentBackground,
-                                                                isMenuOpen = false,
-                                                                onDismissMenu = {},
-                                                                modifier = Modifier.size(with(density) { itemSize.width.toDp() }, with(density) { itemSize.height.toDp() })
-                                                            )
-                                                        }
-                                                        onAppDragStart(application, category, appKey, itemBounds + offset, offset, itemSize, composable)
-                                                    },
-                                                    onDrag = { change, dragAmount ->
-                                                        change.consume()
-                                                        onDrag(dragAmount)
-                                                    },
-                                                    onDragEnd = onDragEnd,
-                                                    onDragCancel = onDragEnd
-                                                )
-                                            }
-                                    ) {
-                                        ApplicationGridItem(
-                                            application = application,
-                                            onClick = { onOpenAppUrl(application) },
-                                            onEditClick = { onApplicationClick(application) },
-                                            onDeleteClick = { onDeleteApplication(application) },
-                                            modifier = Modifier.fillMaxSize(), 
-                                            isGhost = false,
-                                            color = color,
-                                            translucentBackground = translucentBackground,
-                                            isMenuOpen = isMenuOpen,
-                                            menuOffset = menuOpenOffset,
-                                            onDismissMenu = onMenuDismiss,
-                                            enabled = !isDraggedItem
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    renderItems()
                 }
             } else {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    displayItems.forEach { item ->
-                        when (item) {
-                            is CategoryDisplayItem.Placeholder -> {
-                                key("placeholder") {
-                                    Box(modifier = Modifier.fillMaxWidth().height(56.dp))
-                                }
-                            }
-                            is CategoryDisplayItem.App -> {
-                                val application = item.application
-                                key(application.id) {
-                                    val appKey = "app_${category.id}_${application.id}"
-                                    var itemBounds by remember(application.id) { mutableStateOf(Offset.Zero) }
-                                    var itemSize by remember(application.id) { mutableStateOf(IntSize.Zero) }
-                                    val isDraggedItem = draggingItem?.key == appKey
-                                    val isVisualDrag = isDraggedItem && draggingItem.isVisualDragStarted
-                                    val alphaModifier = if (isVisualDrag) Modifier.alpha(0f) else Modifier
-                                    val isMenuOpen = menuOpenAppId == appKey || (isDraggedItem && !isVisualDrag)
-
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .then(alphaModifier)
-                                            .onGloballyPositioned {
-                                                if (!isVisualDrag) {
-                                                    itemBounds = it.boundsInRoot().topLeft
-                                                    itemSize = it.size
-                                                    onAppBoundsChanged(appKey, it.boundsInRoot())
-                                                    if (application.isLinked == true) {
-                                                        application.url?.let { url -> isolatedAuthManager.preWarm(url) }
-                                                    }
-                                                }
-                                            }
-                                            .pointerInput(appKey) {
-                                                awaitPointerEventScope {
-                                                    while (true) {
-                                                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                                                        if (event.type == PointerEventType.Press && 
-                                                            (event.buttons.isSecondaryPressed || event.buttons.isTertiaryPressed)) {
-                                                            onAppMenuOpen(appKey, event.changes.first().position)
-                                                            event.changes.forEach { it.consume() }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                            .pointerInput(application, category, isAlphabetical) {
-                                                detectDragGesturesAfterLongPress(
-                                                    onDragStart = { offset ->
-                                                        val composable: @Composable () -> Unit = {
-                                                            ApplicationListItem(
-                                                                application = application,
-                                                                onClick = {},
-                                                                onEditClick = {},
-                                                                onDeleteClick = {},
-                                                                color = color,
-                                                                translucentBackground = translucentBackground,
-                                                                isMenuOpen = false,
-                                                                onDismissMenu = {},
-                                                                modifier = Modifier.width(with(density) { itemSize.width.toDp() })
-                                                            )
-                                                        }
-                                                        onAppDragStart(application, category, appKey, itemBounds + offset, offset, itemSize, composable)
-                                                    },
-                                                    onDrag = { change, dragAmount ->
-                                                        change.consume()
-                                                        onDrag(dragAmount)
-                                                    },
-                                                    onDragEnd = onDragEnd,
-                                                    onDragCancel = onDragEnd
-                                                )
-                                            }
-                                    ) {
-                                        ApplicationListItem(
-                                            application = application,
-                                            onClick = { onOpenAppUrl(application) },
-                                            onEditClick = { onApplicationClick(application) },
-                                            onDeleteClick = { onDeleteApplication(application) },
-                                            modifier = Modifier.fillMaxWidth(),
-                                            isGhost = false,
-                                            color = color,
-                                            translucentBackground = translucentBackground,
-                                            isMenuOpen = isMenuOpen,
-                                            menuOffset = menuOpenOffset,
-                                            onDismissMenu = onMenuDismiss,
-                                            enabled = !isDraggedItem
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    renderItems()
                 }
             }
         }
@@ -968,27 +872,25 @@ private fun CategoryColumn(
 }
 
 @Composable
-fun ApplicationListItem(
+private fun ApplicationItem(
     application: Application,
-    onClick: () -> Unit,
-    onEditClick: () -> Unit,
-    onDeleteClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    isGhost: Boolean = false,
+    layoutMode: LayoutMode,
     color: Color,
     translucentBackground: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit = {},
+    onEditClick: () -> Unit = {},
+    onDeleteClick: () -> Unit = {},
+    isGhost: Boolean = false,
     isMenuOpen: Boolean = false,
     menuOffset: Offset = Offset.Zero,
     onDismissMenu: () -> Unit = {},
     enabled: Boolean = true
 ) {
-    val density = LocalDensity.current
-    var itemBounds by remember { mutableStateOf(Rect.Zero) }
-
-    Box(modifier = modifier.onGloballyPositioned { itemBounds = it.boundsInRoot() }) {
+    Box(modifier = modifier) {
         val alpha by animateFloatAsState(targetValue = if (isGhost) 0f else 1f, label = "GhostAlpha")
         val cardColor = if (translucentBackground) color.copy(alpha = 0.5f) else color
-        
+
         // Use a Box as a precise anchor at the click position
         Box(
             modifier = Modifier
@@ -1013,77 +915,124 @@ fun ApplicationListItem(
                     )
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                DropdownMenuItem(
-                    text = { Text(stringResource(id = R.string.edit_button_text)) },
-                    onClick = {
-                        onDismissMenu()
-                        onEditClick()
-                    },
-                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(id = R.string.delete_button_text)) },
-                    onClick = {
-                        onDismissMenu()
-                        onDeleteClick()
-                    },
-                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }
+                EditDeleteMenuItems(
+                    onEditClick = onEditClick,
+                    onDeleteClick = onDeleteClick,
+                    onDismiss = onDismissMenu
                 )
             }
+        }
+
+        val cardModifier = if (layoutMode == LayoutMode.LIST) {
+            Modifier.fillMaxWidth().heightIn(min = 56.dp)
+        } else {
+            Modifier.fillMaxWidth()
         }
 
         ElevatedCard(
             onClick = onClick,
             enabled = enabled && !isGhost,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).graphicsLayer { this.alpha = alpha },
+            modifier = cardModifier.graphicsLayer { this.alpha = alpha },
             colors = CardDefaults.cardColors(containerColor = cardColor)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                AsyncImage(
-                    model = ImageRequest.Builder(LocalContext.current)
-                        .data(application.iconUrl)
-                        .crossfade(true)
-                        .build(),
-                    placeholder = rememberVectorPainter(Icons.Default.Image),
-                    error = rememberVectorPainter(Icons.Default.BrokenImage),
-                    contentDescription = stringResource(id = R.string.application_icon_description, application.name ?: ""),
-                    modifier = Modifier.size(32.dp)
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = application.name ?: "",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                    )
-                    if (!application.url.isNullOrBlank()) {
-                        Text(
-                            text = application.url,
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
-                        )
-                    }
-                }
-
-                if (application.isLinked == true) {
-                    Icon(
-                        imageVector = Icons.Default.Shield,
-                        contentDescription = stringResource(id = R.string.app_list_linked_badge_description),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(24.dp).padding(end = 4.dp)
-                    )
-                }
+            if (layoutMode == LayoutMode.GRID) {
+                ApplicationGridItemContent(application)
+            } else {
+                ApplicationListItemContent(application)
             }
         }
+    }
+}
+
+@Composable
+private fun ApplicationIcon(
+    application: Application,
+    modifier: Modifier = Modifier
+) {
+    AsyncImage(
+        model = ImageRequest.Builder(LocalContext.current)
+            .data(application.iconUrl)
+            .crossfade(true)
+            .build(),
+        placeholder = rememberVectorPainter(Icons.Default.Image),
+        error = rememberVectorPainter(Icons.Default.BrokenImage),
+        contentDescription = stringResource(id = R.string.application_icon_description, application.name ?: ""),
+        modifier = modifier
+    )
+}
+
+@Composable
+private fun ApplicationListItemContent(application: Application) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ApplicationIcon(application = application, modifier = Modifier.size(32.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = application.name ?: "",
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+            if (!application.url.isNullOrBlank()) {
+                Text(
+                    text = application.url,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                )
+            }
+        }
+
+        if (application.isLinked == true) {
+            Icon(
+                imageVector = Icons.Default.Shield,
+                contentDescription = stringResource(id = R.string.app_list_linked_badge_description),
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(24.dp).padding(end = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ApplicationGridItemContent(application: Application) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box {
+            ApplicationIcon(application = application, modifier = Modifier.size(40.dp))
+            if (application.isLinked == true) {
+                Icon(
+                    imageVector = Icons.Default.Shield,
+                    contentDescription = stringResource(id = R.string.app_list_linked_badge_description),
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .size(18.dp)
+                        .align(Alignment.BottomEnd)
+                        .offset(x = 4.dp, y = 4.dp)
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = application.name ?: "",
+            style = MaterialTheme.typography.titleSmall,
+            textAlign = TextAlign.Center,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            color = MaterialTheme.colorScheme.onPrimaryContainer
+        )
     }
 }
 
@@ -1107,7 +1056,6 @@ fun CategoryHeader(
     var headerPosition by remember(category.id) { mutableStateOf(Offset.Zero) }
     val alpha by animateFloatAsState(targetValue = if (isGhost) 0f else 1f, label = "GhostAlpha")
     val surfaceColor = if (translucentBackground) color.copy(alpha = 0.5f) else color
-    val density = LocalDensity.current
 
     Surface(
         modifier = Modifier
@@ -1117,19 +1065,10 @@ fun CategoryHeader(
                 headerSize = it.size
                 headerPosition = it.boundsInRoot().topLeft
             }
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        if (event.type == PointerEventType.Press && 
-                            (event.buttons.isSecondaryPressed || event.buttons.isTertiaryPressed)) {
-                            menuPressPosition = event.changes.first().position
-                            menuOpenViaButton = false
-                            menuExpanded = true
-                            event.changes.forEach { it.consume() }
-                        }
-                    }
-                }
+            .onSecondaryClick(Unit) { position ->
+                menuPressPosition = position
+                menuOpenViaButton = false
+                menuExpanded = true
             }
             .pointerInput(category) {
                 detectDragGesturesAfterLongPress(
@@ -1193,9 +1132,9 @@ fun CategoryHeader(
             }
             Spacer(Modifier.width(8.dp))
             Box {
-                IconButton(onClick = { 
+                IconButton(onClick = {
                     menuOpenViaButton = true
-                    menuExpanded = true 
+                    menuExpanded = true
                 }) {
                     Icon(
                         Icons.Default.MoreVert,
@@ -1203,16 +1142,15 @@ fun CategoryHeader(
                         tint = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 }
-                
+
                 if (menuOpenViaButton) {
-                    DropdownMenu(
+                    CategoryDropdownMenu(
                         expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
-                        shape = MaterialTheme.shapes.extraLarge,
-                        offset = DpOffset(x = (-16).dp, y = 0.dp)
-                    ) {
-                        CategoryMenuContent(onEditClick, onDeleteClick, { menuExpanded = false })
-                    }
+                        onDismiss = { menuExpanded = false },
+                        offset = DpOffset(x = (-16).dp, y = 0.dp),
+                        onEditClick = onEditClick,
+                        onDeleteClick = onDeleteClick
+                    )
                 }
             }
         }
@@ -1223,21 +1161,42 @@ fun CategoryHeader(
                     .offset { IntOffset(menuPressPosition.x.roundToInt(), menuPressPosition.y.roundToInt()) }
                     .size(0.dp)
             ) {
-                DropdownMenu(
+                CategoryDropdownMenu(
                     expanded = menuExpanded,
-                    onDismissRequest = { menuExpanded = false },
-                    shape = MaterialTheme.shapes.extraLarge,
-                    offset = DpOffset(0.dp, 0.dp)
-                ) {
-                    CategoryMenuContent(onEditClick, onDeleteClick, { menuExpanded = false })
-                }
+                    onDismiss = { menuExpanded = false },
+                    offset = DpOffset(0.dp, 0.dp),
+                    onEditClick = onEditClick,
+                    onDeleteClick = onDeleteClick
+                )
             }
         }
     }
 }
 
 @Composable
-private fun CategoryMenuContent(
+private fun CategoryDropdownMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    offset: DpOffset,
+    onEditClick: () -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        shape = MaterialTheme.shapes.extraLarge,
+        offset = offset
+    ) {
+        EditDeleteMenuItems(
+            onEditClick = onEditClick,
+            onDeleteClick = onDeleteClick,
+            onDismiss = onDismiss
+        )
+    }
+}
+
+@Composable
+private fun EditDeleteMenuItems(
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onDismiss: () -> Unit
@@ -1285,121 +1244,6 @@ private fun EmptyState(isSearchActive: Boolean) {
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(16.dp)
         )
-    }
-}
-
-@Composable
-fun ApplicationGridItem(
-    application: Application,
-    onClick: () -> Unit,
-    onEditClick: () -> Unit,
-    onDeleteClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    isGhost: Boolean = false,
-    color: Color,
-    translucentBackground: Boolean,
-    isMenuOpen: Boolean = false,
-    menuOffset: Offset = Offset.Zero,
-    onDismissMenu: () -> Unit = {},
-    enabled: Boolean = true
-) {
-    val density = LocalDensity.current
-    var itemBounds by remember { mutableStateOf(Rect.Zero) }
-
-    Box(modifier = modifier.onGloballyPositioned { itemBounds = it.boundsInRoot() }) {
-        val alpha by animateFloatAsState(targetValue = if (isGhost) 0f else 1f, label = "GhostAlpha")
-        val cardColor = if (translucentBackground) color.copy(alpha = 0.5f) else color
-        
-        // Use a Box as a precise anchor at the click position
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(menuOffset.x.roundToInt(), menuOffset.y.roundToInt()) }
-                .size(0.dp)
-        ) {
-            DropdownMenu(
-                expanded = isMenuOpen,
-                onDismissRequest = onDismissMenu,
-                shape = MaterialTheme.shapes.extraLarge,
-                offset = DpOffset(0.dp, 0.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .fillMaxWidth()
-                ) {
-                    Text(
-                        text = application.name ?: "",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                DropdownMenuItem(
-                    text = { Text(stringResource(id = R.string.edit_button_text)) },
-                    onClick = {
-                        onDismissMenu()
-                        onEditClick()
-                    },
-                    leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) }
-                )
-                DropdownMenuItem(
-                    text = { Text(stringResource(id = R.string.delete_button_text)) },
-                    onClick = {
-                        onDismissMenu()
-                        onDeleteClick()
-                    },
-                    leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error) }
-                )
-            }
-        }
-
-        ElevatedCard(
-            onClick = onClick,
-            enabled = enabled && !isGhost,
-            modifier = Modifier.fillMaxWidth().graphicsLayer { this.alpha = alpha },
-            colors = CardDefaults.cardColors(containerColor = cardColor)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(8.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Box {
-                    AsyncImage(
-                        model = ImageRequest.Builder(LocalContext.current)
-                            .data(application.iconUrl)
-                            .crossfade(true)
-                            .build(),
-                        placeholder = rememberVectorPainter(Icons.Default.Image),
-                        error = rememberVectorPainter(Icons.Default.BrokenImage),
-                        contentDescription = stringResource(id = R.string.application_icon_description, application.name ?: ""),
-                        modifier = Modifier.size(40.dp)
-                    )
-                    if (application.isLinked == true) {
-                        Icon(
-                            imageVector = Icons.Default.Shield,
-                            contentDescription = stringResource(id = R.string.app_list_linked_badge_description),
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .align(Alignment.BottomEnd)
-                                .offset(x = 4.dp, y = 4.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = application.name ?: "",
-                    style = MaterialTheme.typography.titleSmall,
-                    textAlign = TextAlign.Center,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
-            }
-        }
     }
 }
 

@@ -9,7 +9,6 @@ import dagger.hilt.components.SingletonComponent
 import net.openid.appauth.AuthState
 import retrofit2.converter.kotlinx.serialization.asConverterFactory
 import retrofit2.converter.scalars.ScalarsConverterFactory
-import retrofit2.converter.jackson.JacksonConverterFactory
 import com.fasterxml.jackson.databind.JavaType
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory
@@ -68,13 +67,17 @@ object AppModule {
         }
     }
 
-    // --- CLIENT FOR UNAUTHENTICATED CALLS (e.g., fetching config) ---
-    @Singleton
-    @Provides
-    @Named("unauthenticated_client")
-    fun provideUnauthenticatedOkHttpClient(@ApplicationContext context: Context): OkHttpClient {
+    private fun createOkHttpClient(
+        context: Context,
+        authInterceptor: AuthInterceptor? = null
+    ): OkHttpClient {
         val logging = HttpLoggingInterceptor().setLevel(HttpLoggingInterceptor.Level.BODY)
         val builder = OkHttpClient.Builder()
+            .apply {
+                if (authInterceptor != null) {
+                    addInterceptor(authInterceptor)
+                }
+            }
             .addInterceptor(logging)
             .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
@@ -84,6 +87,34 @@ object AppModule {
         }
         return builder.build()
     }
+
+    private fun createRetrofit(
+        okHttpClient: OkHttpClient,
+        settingsRepository: SettingsRepository,
+        json: Json,
+        yamlMapper: ObjectMapper? = null
+    ): Retrofit {
+        val backendUrl = settingsRepository.getBackendUrlBlocking()
+        val contentType = "application/json".toMediaType()
+        return Retrofit.Builder()
+            .baseUrl(backendUrl)
+            .client(okHttpClient)
+            .addConverterFactory(ScalarsConverterFactory.create())
+            .apply {
+                if (yamlMapper != null) {
+                    addConverterFactory(YamlConverterFactory(yamlMapper))
+                }
+            }
+            .addConverterFactory(json.asConverterFactory(contentType))
+            .build()
+    }
+
+    // --- CLIENT FOR UNAUTHENTICATED CALLS (e.g., fetching config) ---
+    @Singleton
+    @Provides
+    @Named("unauthenticated_client")
+    fun provideUnauthenticatedOkHttpClient(@ApplicationContext context: Context): OkHttpClient =
+        createOkHttpClient(context)
 
     @Singleton
     @Provides
@@ -92,16 +123,7 @@ object AppModule {
         @Named("unauthenticated_client") okHttpClient: OkHttpClient,
         settingsRepository: SettingsRepository,
         json: Json
-    ): Retrofit {
-        val backendUrl = settingsRepository.getBackendUrlBlocking()
-        val contentType = "application/json".toMediaType()
-        return Retrofit.Builder()
-            .baseUrl(backendUrl)
-            .client(okHttpClient)
-            .addConverterFactory(ScalarsConverterFactory.create())
-            .addConverterFactory(json.asConverterFactory(contentType))
-            .build()
-    }
+    ): Retrofit = createRetrofit(okHttpClient, settingsRepository, json)
 
     // --- CLIENT FOR AUTHENTICATED API CALLS ---
     @Singleton
@@ -110,39 +132,7 @@ object AppModule {
     fun provideAuthenticatedOkHttpClient(
         @ApplicationContext context: Context,
         authInterceptor: AuthInterceptor
-    ): OkHttpClient {
-        val logging = HttpLoggingInterceptor().setLevel(HttpLoggingInterceptor.Level.BODY)
-        val builder = OkHttpClient.Builder()
-            .addInterceptor(authInterceptor)
-            .addInterceptor(logging)
-            .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-            .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-        if (BuildConfig.DEBUG) {
-            SslUtils.applySelfSignedTrust(context, builder)
-        }
-        return builder.build()
-    }
-
-    @Singleton
-    @Provides
-    @Named("admin_client")
-    fun provideAdminOkHttpClient(
-        @ApplicationContext context: Context,
-        authInterceptor: AuthInterceptor
-    ): OkHttpClient {
-        val logging = HttpLoggingInterceptor().setLevel(HttpLoggingInterceptor.Level.BODY)
-        val builder = OkHttpClient.Builder()
-            .addInterceptor(authInterceptor)
-            .addInterceptor(logging)
-            .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-            .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-        if (BuildConfig.DEBUG) {
-            SslUtils.applySelfSignedTrust(context, builder)
-        }
-        return builder.build()
-    }
+    ): OkHttpClient = createOkHttpClient(context, authInterceptor)
 
     @Singleton
     @Provides
@@ -151,16 +141,7 @@ object AppModule {
         @Named("authenticated_client") okHttpClient: OkHttpClient,
         settingsRepository: SettingsRepository,
         json: Json
-    ): Retrofit {
-        val backendUrl = settingsRepository.getBackendUrlBlocking()
-        val contentType = "application/json".toMediaType()
-        return Retrofit.Builder()
-            .baseUrl(backendUrl)
-            .client(okHttpClient)
-            .addConverterFactory(ScalarsConverterFactory.create())
-            .addConverterFactory(json.asConverterFactory(contentType))
-            .build()
-    }
+    ): Retrofit = createRetrofit(okHttpClient, settingsRepository, json)
 
     @Singleton
     @Provides
@@ -173,21 +154,11 @@ object AppModule {
     @Provides
     @Named("admin_retrofit")
     fun provideAdminRetrofit(
-        @Named("admin_client") okHttpClient: OkHttpClient,
+        @Named("authenticated_client") okHttpClient: OkHttpClient,
         settingsRepository: SettingsRepository,
         @Named("yaml_mapper") yamlMapper: ObjectMapper,
         json: Json
-    ): Retrofit {
-        val backendUrl = settingsRepository.getBackendUrlBlocking()
-        val contentType = "application/json".toMediaType()
-        return Retrofit.Builder()
-            .baseUrl(backendUrl)
-            .client(okHttpClient)
-            .addConverterFactory(ScalarsConverterFactory.create())
-            .addConverterFactory(YamlConverterFactory(yamlMapper))
-            .addConverterFactory(json.asConverterFactory(contentType))
-            .build()
-    }
+    ): Retrofit = createRetrofit(okHttpClient, settingsRepository, json, yamlMapper)
 
     private class YamlConverterFactory(private val mapper: ObjectMapper) : Converter.Factory() {
         private val mediaType = "application/x-yaml".toMediaType()
