@@ -254,7 +254,7 @@ private fun ApplicationForm(
                                 }
                             },
                             label = { Text(stringResource(id = R.string.app_detail_realm_label)) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(),
+                            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable),
                             singleLine = true,
                             trailingIcon = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -299,7 +299,7 @@ private fun ApplicationForm(
                                 onCheckLinkStatus(realm, clientId)
                             },
                             label = { Text(stringResource(id = R.string.app_detail_client_id_label)) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(),
+                            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable),
                             singleLine = true,
                             trailingIcon = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {

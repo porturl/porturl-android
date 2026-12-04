@@ -39,7 +39,11 @@ openApiGenerate {
 
 android {
     namespace = "org.friesoft.porturl"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     sourceSets {
         getByName("main") {
@@ -50,7 +54,7 @@ android {
     defaultConfig {
         applicationId = "org.friesoft.porturl"
         minSdk = 31
-        targetSdk = 36
+        targetSdk = 37
 
         val otlpEndpoint = project.findProperty("OTLP_ENDPOINT") ?: "https://otlp-gateway-prod-us-east-0.grafana.net/otlp"
         val otlpAuth = project.findProperty("OTLP_AUTH") ?: ""
