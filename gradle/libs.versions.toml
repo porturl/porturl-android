@@ -42,6 +42,7 @@ security-crypto = "1.1.0"
 tink-android = "1.24.0"
 jackson-yaml = "2.23.0"
 animationCore = "1.13.1"
+sonarqube = "7.6.0.18749"
 
 [libraries]
 tink-android = { module = "com.google.crypto.tink:tink-android", version.ref = "tink-android" }
@@ -101,4 +102,5 @@ hilt = { id = "com.google.dagger.hilt.android", version.ref = "hiltAndroid" }
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
 openapi-generator = { id = "org.openapi.generator", version.ref = "openapi-generator" }
+sonarqube = { id = "org.sonarqube", version.ref = "sonarqube" }
 

@@ -4,5 +4,14 @@ plugins {
     alias(libs.plugins.hilt) apply false
     alias(libs.plugins.ksp) apply false
     alias(libs.plugins.compose.compiler) apply false
+    alias(libs.plugins.sonarqube)
+}
+
+sonar {
+    properties {
+        property("sonar.projectKey", "porturl_porturl-android")
+        property("sonar.organization", "porturl")
+        property("sonar.androidLint.reportPaths", "app/build/reports/lint-results-debug.xml")
+    }
 }
 

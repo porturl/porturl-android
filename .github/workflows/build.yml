@@ -22,7 +22,8 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  # Needed to write releases and pull request comments.
+  # Needed to write releases, pull request comments, and OIDC auth (SonarQube).
+  id-token: write
   contents: write
   pull-requests: write
   checks: write
@@ -134,6 +135,26 @@ jobs:
               repo: context.repo.repo,
               body: body
             });
+
+      - name: Cache SonarQube packages
+        if: steps.changes.outputs.has-changes == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.sonar/cache
+          key: ${{ runner.os }}-sonar
+          restore-keys: ${{ runner.os }}-sonar
+
+      - name: SonarQube Auth
+        if: steps.changes.outputs.has-changes == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+        id: sonar_auth
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1.2
+
+      - name: SonarQube Scan
+        if: steps.changes.outputs.has-changes == 'true' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'))
+        run: >-
+          ./gradlew sonar
+          -Dsonar.organization=${{ steps.sonar_auth.outputs.organization }}
+          -Dsonar.projectKey=${{ steps.sonar_auth.outputs.project-key }}
 
   # =================================================================
   #           🏗️ 2. BUILD ARTIFACTS
