@@ -49,7 +49,7 @@ class SelfSignedConnectionBuilder(context: Context) : ConnectionBuilder {
                     init(keyStore)
                 }
 
-                sslContext = SSLContext.getInstance("TLS").apply {
+                sslContext = SSLContext.getInstance("TLSv1.3").apply {
                     init(null, tmf.trustManagers, null)
                 }
                 hostnameVerifier = HostnameVerifier { hostname, _ ->

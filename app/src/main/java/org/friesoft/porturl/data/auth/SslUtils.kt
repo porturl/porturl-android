@@ -42,7 +42,7 @@ object SslUtils {
             val trustManagers = tmf.trustManagers
             val x509TrustManager = trustManagers.first { it is X509TrustManager } as X509TrustManager
 
-            val sslContext = SSLContext.getInstance("TLS").apply {
+            val sslContext = SSLContext.getInstance("TLSv1.3").apply {
                 init(null, trustManagers, null)
             }
 
