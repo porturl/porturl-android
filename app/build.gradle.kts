@@ -186,8 +186,9 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
 
-    // Add Coil for loading images from URLs in Jetpack Compose
+    // Add Coil for loading images (including SVG) from URLs in Jetpack Compose
     implementation(libs.coil.compose)
+    implementation(libs.coil.svg)
 
     // reorderable list
     implementation(libs.reorderable)

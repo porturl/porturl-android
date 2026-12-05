@@ -8,6 +8,7 @@ import androidx.browser.customtabs.CustomTabsClient
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.browser.customtabs.CustomTabsServiceConnection
 import androidx.browser.customtabs.CustomTabsSession
+import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -68,7 +69,7 @@ class IsolatedAuthManager @Inject constructor(
         }
 
         val backendUrl = settingsRepository.getBackendUrlBlocking()
-        val bridgeUrl = Uri.parse(backendUrl).buildUpon()
+        val bridgeUrl = backendUrl.toUri().buildUpon()
             .path("/auth/bridge")
             .appendQueryParameter("ticket", ticket.toString())
             .appendQueryParameter("next", targetUrl)
@@ -84,7 +85,7 @@ class IsolatedAuthManager @Inject constructor(
     fun preWarm(targetUrl: String) {
         session?.let {
             // We can't know the ticket yet, but we can warm up the backend domain
-            it.mayLaunchUrl(Uri.parse(targetUrl), null, null)
+            it.mayLaunchUrl(targetUrl.toUri(), null, null)
         }
     }
 

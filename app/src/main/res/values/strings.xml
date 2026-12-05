@@ -11,9 +11,6 @@
     <string name="settings_title">Settings</string>
     <string name="settings_appearance_title">Appearance</string>
     <string name="settings_color_title">Color</string>
-    <string name="settings_color_primary">Primary</string>
-    <string name="settings_color_secondary">Secondary</string>
-    <string name="settings_color_tertiary">Tertiary</string>
     <string name="settings_server_title">Backend</string>
     <string name="settings_server_backend_url_label">Backend Base URL</string>
     <string name="settings_server_backend_url_placeholder">e.g., http://localhost:8080</string>
@@ -26,7 +23,6 @@
     <string name="settings_language_title">Language</string>
     <string name="settings_language_label">Language</string>
     <string name="settings_language_dialog_title">Select Language</string>
-    <string name="theme_mode_system">System</string>
     <string name="theme_mode_system_resolved">System (%s)</string>
     <string name="theme_mode_light">Light</string>
     <string name="theme_mode_dark">Dark</string>
@@ -34,7 +30,6 @@
     <string name="color_source_system_subtitle">Matches device wallpaper colors</string>
     <string name="color_source_predefined">Predefined</string>
     <string name="color_source_custom">Custom Accent</string>
-    <string name="settings_color_accent">Accent Color</string>
     <string name="settings_color_pick_custom">Pick color</string>
     <string name="palette_default">Indigo</string>
     <string name="palette_ocean">Ocean</string>
@@ -100,6 +95,12 @@
     <string name="app_detail_categories_title">Categories (at least one is required)</string>
     <string name="app_detail_category_selected">Selected</string>
     <string name="app_detail_icon_description">Application Icon</string>
+    <string name="app_detail_browse_icons">Browse Icons</string>
+    <string name="app_detail_fetch_from_url">Fetch from URL</string>
+    <string name="app_detail_icon_suggestions">Suggested Icons</string>
+    <string name="app_detail_icon_catalog_title">Select Icon</string>
+    <string name="app_detail_icon_search_placeholder">Search homelab icons (e.g. Jellyfin, Grafana)…</string>
+    <string name="app_detail_icon_no_results">No matching icons found.</string>
     <string name="settings_translucent_background_label">Translucent Application Background</string>
     <string name="settings_translucent_background_hint">Remove card borders and icon frames for a cleaner icon-only look.</string>
     <string name="settings_telemetry_title">Telemetry</string>

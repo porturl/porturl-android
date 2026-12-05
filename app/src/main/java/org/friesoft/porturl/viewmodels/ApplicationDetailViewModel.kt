@@ -4,6 +4,8 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +16,7 @@ import org.friesoft.porturl.client.model.Application
 import org.friesoft.porturl.client.model.ApplicationCreateRequest
 import org.friesoft.porturl.client.model.ApplicationUpdateRequest
 import org.friesoft.porturl.client.model.Category
+import org.friesoft.porturl.client.model.IconCatalogEntry
 import org.friesoft.porturl.client.model.KeycloakClientDto
 import org.friesoft.porturl.data.auth.AuthService
 import org.friesoft.porturl.data.repository.AdminRepository
@@ -35,6 +38,12 @@ class ApplicationDetailViewModel @Inject constructor(
         val application: Application? = null,
         val allCategories: List<Category> = emptyList(),
         val selectedImageUri: Uri? = null,
+        val fetchedIconFilename: String? = null,
+        val fetchedIconUrl: String? = null,
+        val isFetchingIcon: Boolean = false,
+        val iconSuggestions: List<IconCatalogEntry> = emptyList(),
+        val iconSearchResults: List<IconCatalogEntry> = emptyList(),
+        val isSearchingIcons: Boolean = false,
         val isLoading: Boolean = true,
         val isSaving: Boolean = false,
         val roles: List<String> = emptyList(),
@@ -50,8 +59,103 @@ class ApplicationDetailViewModel @Inject constructor(
     val finishScreen = MutableSharedFlow<Boolean>()
     val errorMessage = MutableSharedFlow<String>()
 
+    private var suggestionJob: Job? = null
+    private var searchJob: Job? = null
+
     fun onImageSelected(uri: Uri?) {
-        _uiState.update { it.copy(selectedImageUri = uri) }
+        _uiState.update {
+            it.copy(
+                selectedImageUri = uri,
+                fetchedIconFilename = if (uri != null) null else it.fetchedIconFilename,
+                fetchedIconUrl = if (uri != null) null else it.fetchedIconUrl
+            )
+        }
+    }
+
+    fun updateIconSuggestions(appName: String) {
+        suggestionJob?.cancel()
+        if (appName.trim().length < 2) {
+            _uiState.update { it.copy(iconSuggestions = emptyList()) }
+            return
+        }
+        suggestionJob = viewModelScope.launch {
+            delay(300)
+            try {
+                val results = imageRepository.searchIcons(appName.trim(), limit = 6)
+                _uiState.update { it.copy(iconSuggestions = results) }
+            } catch (_: Exception) {
+                // Non-fatal when offline
+            }
+        }
+    }
+
+    fun searchIconCatalog(query: String) {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _uiState.update { it.copy(isSearchingIcons = true) }
+            delay(if (query.isBlank()) 0 else 250)
+            try {
+                val results = imageRepository.searchIcons(query.trim().ifEmpty { null }, limit = 36)
+                _uiState.update { it.copy(iconSearchResults = results, isSearchingIcons = false) }
+            } catch (_: Exception) {
+                _uiState.update { it.copy(iconSearchResults = emptyList(), isSearchingIcons = false) }
+            }
+        }
+    }
+
+    fun selectCatalogIcon(entry: IconCatalogEntry) {
+        val ref = entry.reference ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isFetchingIcon = true) }
+            try {
+                val response = imageRepository.fetchIconFromCatalog(ref, entry.format ?: "png")
+                if (response?.filename != null) {
+                    _uiState.update {
+                        it.copy(
+                            selectedImageUri = null,
+                            fetchedIconFilename = response.filename,
+                            fetchedIconUrl = response.url ?: entry.previewUrl,
+                            isFetchingIcon = false
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(isFetchingIcon = false) }
+                    errorMessage.emit("Failed to fetch icon from catalog.")
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isFetchingIcon = false) }
+                errorMessage.emit("Failed to fetch icon: ${e.message}")
+            }
+        }
+    }
+
+    fun fetchFaviconFromUrl(url: String) {
+        if (url.isBlank()) {
+            viewModelScope.launch { errorMessage.emit("Please enter an application URL first.") }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isFetchingIcon = true) }
+            try {
+                val response = imageRepository.fetchFaviconFromUrl(url.trim())
+                if (response?.filename != null) {
+                    _uiState.update {
+                        it.copy(
+                            selectedImageUri = null,
+                            fetchedIconFilename = response.filename,
+                            fetchedIconUrl = response.url,
+                            isFetchingIcon = false
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(isFetchingIcon = false) }
+                    errorMessage.emit("No favicon found at that URL.")
+                }
+            } catch (e: Exception) {
+                _uiState.update { it.copy(isFetchingIcon = false) }
+                errorMessage.emit("Could not fetch icon from URL: ${e.message}")
+            }
+        }
     }
 
     fun checkLinkStatus(realm: String, clientId: String) {
@@ -104,6 +208,9 @@ class ApplicationDetailViewModel @Inject constructor(
                         roles = roles
                     )
                 }
+                if (!app.name.isNullOrBlank()) {
+                    updateIconSuggestions(app.name)
+                }
                 if (!app.realm.isNullOrBlank() && !app.clientId.isNullOrBlank()) {
                     checkLinkStatus(app.realm, app.clientId)
                 }
@@ -129,7 +236,7 @@ class ApplicationDetailViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true) }
             try {
-                val iconFilename = handleImageUpload()
+                val iconFilename = handleImageUpload() ?: _uiState.value.fetchedIconFilename
                 val selectedCategories = _uiState.value.allCategories.filter { it.id in selectedCategoryIds }
 
                 if (originalApplication.id == null) {

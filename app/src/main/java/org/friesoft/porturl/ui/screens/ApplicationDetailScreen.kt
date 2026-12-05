@@ -4,18 +4,27 @@ import org.friesoft.porturl.ui.components.PortUrlTopAppBar
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.*
@@ -27,6 +36,8 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -35,7 +46,9 @@ import kotlinx.coroutines.flow.collectLatest
 import org.friesoft.porturl.R
 import org.friesoft.porturl.client.model.Application
 import org.friesoft.porturl.client.model.Category
+import org.friesoft.porturl.client.model.IconCatalogEntry
 import org.friesoft.porturl.ui.navigation.Navigator
+import org.friesoft.porturl.ui.theme.PortUrlThemeDefaults
 import org.friesoft.porturl.viewmodels.AppSharedViewModel
 import org.friesoft.porturl.viewmodels.ApplicationDetailViewModel
 
@@ -70,6 +83,10 @@ fun ApplicationDetailRoute(
         uiState = uiState,
         snackbarHostState = snackbarHostState,
         onImageSelected = viewModel::onImageSelected,
+        onNameChanged = viewModel::updateIconSuggestions,
+        onSearchIconCatalog = viewModel::searchIconCatalog,
+        onSelectCatalogIcon = viewModel::selectCatalogIcon,
+        onFetchFaviconFromUrl = viewModel::fetchFaviconFromUrl,
         onSaveClick = viewModel::saveApplication,
         onBackClick = { sharedViewModel.closeAppDetail() },
         onScanRealmClick = viewModel::scanRealmClients,
@@ -119,6 +136,10 @@ fun ApplicationDetailScreen(
     uiState: ApplicationDetailViewModel.UiState,
     snackbarHostState: SnackbarHostState,
     onImageSelected: (uri: android.net.Uri?) -> Unit,
+    onNameChanged: (String) -> Unit,
+    onSearchIconCatalog: (String) -> Unit,
+    onSelectCatalogIcon: (IconCatalogEntry) -> Unit,
+    onFetchFaviconFromUrl: (String) -> Unit,
     onSaveClick: (name: String, url: String, categoryIds: Set<Long>, availableRoles: List<String>, clientId: String?, realm: String?) -> Unit,
     onBackClick: () -> Unit,
     onScanRealmClick: (realm: String) -> Unit,
@@ -131,10 +152,6 @@ fun ApplicationDetailScreen(
         contract = ActivityResultContracts.GetContent(),
         onResult = { uri -> onImageSelected(uri) }
     )
-
-    if (uiState.scannedClients.isNotEmpty()) {
-        // Handled in ApplicationForm for better state management of name/clientId
-    }
 
     Surface(
         color = MaterialTheme.colorScheme.surface
@@ -149,6 +166,10 @@ fun ApplicationDetailScreen(
                 ApplicationForm(
                     state = uiState,
                     onImagePickerClick = { imagePickerLauncher.launch("image/*") },
+                    onNameChanged = onNameChanged,
+                    onSearchIconCatalog = onSearchIconCatalog,
+                    onSelectCatalogIcon = onSelectCatalogIcon,
+                    onFetchFaviconFromUrl = onFetchFaviconFromUrl,
                     onSave = onSaveClick,
                     onScanRealmClick = onScanRealmClick,
                     onCheckLinkStatus = onCheckLinkStatus,
@@ -165,11 +186,15 @@ fun ApplicationDetailScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ApplicationForm(
     state: ApplicationDetailViewModel.UiState,
     onImagePickerClick: () -> Unit,
+    onNameChanged: (String) -> Unit,
+    onSearchIconCatalog: (String) -> Unit,
+    onSelectCatalogIcon: (IconCatalogEntry) -> Unit,
+    onFetchFaviconFromUrl: (String) -> Unit,
     onSave: (name: String, url: String, categoryIds: Set<Long>, availableRoles: List<String>, clientId: String?, realm: String?) -> Unit,
     onScanRealmClick: (realm: String) -> Unit,
     onCheckLinkStatus: (realm: String, clientId: String) -> Unit,
@@ -186,6 +211,21 @@ private fun ApplicationForm(
     var selectedCategoryIds by remember(application.categories) {
         mutableStateOf(application.categories?.mapNotNull { it.id }?.toSet() ?: emptySet())
     }
+    var showIconCatalogDialog by remember { mutableStateOf(false) }
+
+    if (showIconCatalogDialog) {
+        IconCatalogDialog(
+            initialQuery = name,
+            results = state.iconSearchResults,
+            isSearching = state.isSearchingIcons,
+            onSearch = onSearchIconCatalog,
+            onSelect = { entry ->
+                showIconCatalogDialog = false
+                onSelectCatalogIcon(entry)
+            },
+            onDismiss = { showIconCatalogDialog = false }
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -198,16 +238,86 @@ private fun ApplicationForm(
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             ImagePicker(
-                imageModel = state.selectedImageUri ?: application.iconUrl,
+                imageModel = state.selectedImageUri ?: state.fetchedIconUrl ?: application.iconUrl,
+                isLoading = state.isFetchingIcon,
                 onClick = onImagePickerClick
             )
 
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showIconCatalogDialog = true },
+                    enabled = !state.isFetchingIcon
+                ) {
+                    Icon(Icons.Default.Apps, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(id = R.string.app_detail_browse_icons))
+                }
+                OutlinedButton(
+                    onClick = { onFetchFaviconFromUrl(url) },
+                    enabled = !state.isFetchingIcon && url.isNotBlank()
+                ) {
+                    Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(id = R.string.app_detail_fetch_from_url))
+                }
+            }
+
+            if (state.iconSuggestions.isNotEmpty()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = stringResource(id = R.string.app_detail_icon_suggestions),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 6.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        state.iconSuggestions.forEach { entry ->
+                            Surface(
+                                onClick = { if (!state.isFetchingIcon) onSelectCatalogIcon(entry) },
+                                shape = RoundedCornerShape(10.dp),
+                                color = PortUrlThemeDefaults.extendedColors.cardContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = entry.previewUrl,
+                                        contentDescription = entry.name,
+                                        modifier = Modifier.size(22.dp),
+                                        contentScale = ContentScale.Fit
+                                    )
+                                    Text(
+                                        text = entry.name ?: entry.reference.orEmpty(),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = {
+                    name = it
+                    onNameChanged(it)
+                },
                 label = { Text(stringResource(id = R.string.app_detail_name_label)) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true
@@ -527,23 +637,146 @@ private fun CategorySelector(
 }
 
 @Composable
-private fun ImagePicker(imageModel: Any?, onClick: () -> Unit) {
+private fun ImagePicker(
+    imageModel: Any?,
+    isLoading: Boolean = false,
+    onClick: () -> Unit
+) {
     Box(
         modifier = Modifier
-            .size(128.dp)
+            .size(120.dp)
             .clip(CircleShape)
             .border(2.dp, MaterialTheme.colorScheme.primary, CircleShape)
-            .clickable(onClick = onClick),
+            .clickable(enabled = !isLoading, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         AsyncImage(
             model = imageModel,
             contentDescription = stringResource(id = R.string.app_detail_icon_description),
-            modifier = Modifier.fillMaxSize(),
-            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize().padding(12.dp),
+            contentScale = ContentScale.Fit,
             fallback = rememberVectorPainter(image = Icons.Default.AddAPhoto),
             placeholder = rememberVectorPainter(image = Icons.Default.AddAPhoto),
             error = rememberVectorPainter(image = Icons.Default.AddAPhoto)
         )
+        if (isLoading) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.7f)),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+            }
+        }
     }
+}
+
+@Composable
+private fun IconCatalogDialog(
+    initialQuery: String,
+    results: List<IconCatalogEntry>,
+    isSearching: Boolean,
+    onSearch: (String) -> Unit,
+    onSelect: (IconCatalogEntry) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var query by remember { mutableStateOf(initialQuery) }
+
+    LaunchedEffect(Unit) {
+        onSearch(query)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(id = R.string.app_detail_icon_catalog_title)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 260.dp, max = 440.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = {
+                        query = it
+                        onSearch(it)
+                    },
+                    placeholder = { Text(stringResource(id = R.string.app_detail_icon_search_placeholder)) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (query.isNotEmpty()) {
+                        {
+                            IconButton(onClick = {
+                                query = ""
+                                onSearch("")
+                            }) {
+                                Icon(Icons.Default.Close, contentDescription = null)
+                            }
+                        }
+                    } else null,
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    when {
+                        isSearching -> {
+                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        }
+                        results.isEmpty() -> {
+                            Text(
+                                text = stringResource(id = R.string.app_detail_icon_no_results),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.Center)
+                            )
+                        }
+                        else -> {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 78.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                items(results, key = { it.reference ?: it.name.orEmpty() }) { entry ->
+                                    Surface(
+                                        onClick = { onSelect(entry) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = PortUrlThemeDefaults.extendedColors.cardContainer,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(8.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            AsyncImage(
+                                                model = entry.previewUrl,
+                                                contentDescription = entry.name,
+                                                modifier = Modifier.size(36.dp),
+                                                contentScale = ContentScale.Fit
+                                            )
+                                            Text(
+                                                text = entry.name ?: entry.reference.orEmpty(),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(id = R.string.cancel))
+            }
+        }
+    )
 }

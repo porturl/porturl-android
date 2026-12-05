@@ -334,11 +334,11 @@ fun ApplicationListScreen(
     uiState.notice?.let { notice ->
         val message = when (notice) {
             is UiNotice.SortModeSwitchedToCustom ->
-                context.getString(R.string.sort_mode_switched_custom, notice.categoryName)
+                stringResource(R.string.sort_mode_switched_custom, notice.categoryName)
             UiNotice.LayoutResetSuccess ->
-                context.getString(R.string.reset_layout_success)
+                stringResource(R.string.reset_layout_success)
             UiNotice.SavedAsGlobalDefault ->
-                context.getString(R.string.save_as_default_success)
+                stringResource(R.string.save_as_default_success)
         }
         LaunchedEffect(notice) {
             snackbarHostState.showSnackbar(message = message)
@@ -803,7 +803,9 @@ fun ApplicationListScreen(
                                     scaleX = scale
                                     scaleY = scale
                                     shadowElevation = elevation.toPx()
-                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+                                    shape = RoundedCornerShape(
+                                        if (state is DraggingItem.CategoryItem) 16.dp else 12.dp
+                                    )
                                     clip = false
                                 }
                         ) {
@@ -1253,7 +1255,7 @@ private fun ApplicationItem(
             DropdownMenu(
                 expanded = isMenuOpen,
                 onDismissRequest = onDismissMenu,
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.medium,
                 offset = DpOffset(0.dp, 0.dp)
             ) {
                 Column(
@@ -1339,15 +1341,11 @@ private fun ApplicationIcon(
     iconSize: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier
 ) {
-    AsyncImage(
-        model = ImageRequest.Builder(LocalContext.current)
-            .data(application.iconUrl)
-            .crossfade(true)
-            .build(),
-        placeholder = rememberVectorPainter(Icons.Default.Image),
-        error = rememberVectorPainter(Icons.Default.BrokenImage),
-        contentDescription = stringResource(id = R.string.application_icon_description, application.name ?: ""),
-        modifier = modifier.size(iconSize)
+    org.friesoft.porturl.ui.components.AppIcon(
+        name = application.name,
+        iconUrl = application.iconUrl,
+        size = iconSize,
+        modifier = modifier
     )
 }
 
@@ -1647,7 +1645,7 @@ private fun CategoryDropdownMenu(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        shape = MaterialTheme.shapes.extraLarge,
+        shape = MaterialTheme.shapes.medium,
         offset = offset
     ) {
         DropdownMenuItem(

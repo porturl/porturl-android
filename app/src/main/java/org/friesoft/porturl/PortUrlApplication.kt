@@ -1,22 +1,31 @@
 package org.friesoft.porturl
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.SvgDecoder
 import dagger.hilt.android.HiltAndroidApp
 import io.opentelemetry.android.OpenTelemetryRum
 import io.opentelemetry.android.agent.OpenTelemetryRumInitializer
 import io.opentelemetry.api.common.AttributeKey.stringKey
 import io.opentelemetry.api.common.Attributes
+import okhttp3.OkHttpClient
 import org.friesoft.porturl.data.repository.SettingsRepository
 import javax.inject.Inject
+import javax.inject.Named
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
 
 @HiltAndroidApp
-class PortUrlApplication : Application() {
+class PortUrlApplication : Application(), ImageLoaderFactory {
     lateinit var openTelemetryRum: OpenTelemetryRum
 
     @Inject
     lateinit var settingsRepository: SettingsRepository
+
+    @Inject
+    @Named("unauthenticated_client")
+    lateinit var okHttpClient: OkHttpClient
 
     override fun onCreate() {
         super.onCreate()
@@ -26,6 +35,16 @@ class PortUrlApplication : Application() {
         if (isTelemetryEnabled) {
             openTelemetryRum = initializeOTel(settingsRepository)
         }
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .okHttpClient(okHttpClient)
+            .components {
+                add(SvgDecoder.Factory())
+            }
+            .crossfade(true)
+            .build()
     }
 
     private fun initializeOTel(settingsRepository: SettingsRepository): OpenTelemetryRum {

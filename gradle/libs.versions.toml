@@ -62,6 +62,7 @@ androidx-security-crypto = { module = "androidx.security:security-crypto", versi
 androidx-window = { module = "androidx.window:window", version.ref = "window" }
 appauth = { module = "net.openid:appauth", version.ref = "appauth" }
 coil-compose = { module = "io.coil-kt:coil-compose", version.ref = "coilCompose" }
+coil-svg = { module = "io.coil-kt:coil-svg", version.ref = "coilCompose" }
 compose-colorpicker = { module = "com.github.skydoves:colorpicker-compose", version.ref = "colorpicker" }
 converter-jackson = { module = "com.squareup.retrofit2:converter-jackson", version.ref = "converterGson" }
 converter-gson = { module = "com.squareup.retrofit2:converter-gson", version.ref = "converterGson" }

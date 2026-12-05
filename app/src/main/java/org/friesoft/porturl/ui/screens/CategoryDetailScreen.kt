@@ -115,7 +115,7 @@ fun CategoryDetailScreen(
                             DropdownMenu(
                                 expanded = expanded,
                                 onDismissRequest = { expanded = false },
-                                shape = MaterialTheme.shapes.extraLarge
+                                shape = MaterialTheme.shapes.medium
                             ) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(id = R.string.sort_mode_custom)) },

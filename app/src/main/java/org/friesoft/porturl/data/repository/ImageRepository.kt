@@ -7,6 +7,10 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.friesoft.porturl.client.api.ImageApi
+import org.friesoft.porturl.client.model.FaviconFetchRequest
+import org.friesoft.porturl.client.model.IconCatalogEntry
+import org.friesoft.porturl.client.model.IconFetchRequest
+import org.friesoft.porturl.client.model.ImageUploadResponse
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -39,5 +43,20 @@ class ImageRepository @Inject constructor(
 
         // Call the API and return the filename from the response
         return imageApi.uploadImage(filePart).body()?.filename
+    }
+
+    suspend fun searchIcons(query: String?, limit: Int = 24): List<IconCatalogEntry> {
+        val response = imageApi.searchIcons(q = query, limit = limit)
+        return if (response.isSuccessful) response.body().orEmpty() else emptyList()
+    }
+
+    suspend fun fetchIconFromCatalog(reference: String, format: String? = "png"): ImageUploadResponse? {
+        val response = imageApi.fetchIconFromCatalog(IconFetchRequest(reference = reference, format = format))
+        return if (response.isSuccessful) response.body() else null
+    }
+
+    suspend fun fetchFaviconFromUrl(url: String): ImageUploadResponse? {
+        val response = imageApi.fetchFaviconFromUrl(FaviconFetchRequest(url = url))
+        return if (response.isSuccessful) response.body() else null
     }
 }

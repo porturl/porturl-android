@@ -11,9 +11,6 @@
     <string name="settings_title">Einstellungen</string>
     <string name="settings_appearance_title">Erscheinungsbild</string>
     <string name="settings_color_title">Farbe</string>
-    <string name="settings_color_primary">Primär</string>
-    <string name="settings_color_secondary">Sekundär</string>
-    <string name="settings_color_tertiary">Tertiär</string>
     <string name="settings_server_title">Backend</string>
     <string name="settings_server_backend_url_label">Backend-Basis-URL</string>
     <string name="settings_server_backend_url_placeholder">z.B. http://localhost:8080</string>
@@ -26,7 +23,6 @@
     <string name="settings_language_title">Sprache</string>
     <string name="settings_language_label">Sprache</string>
     <string name="settings_language_dialog_title">Sprache auswählen</string>
-    <string name="theme_mode_system">System</string>
     <string name="theme_mode_system_resolved">System (%s)</string>
     <string name="theme_mode_light">Hell</string>
     <string name="theme_mode_dark">Dunkel</string>
@@ -34,7 +30,6 @@
     <string name="color_source_system_subtitle">Passt sich den Farben des Hintergrundbilds an</string>
     <string name="color_source_predefined">Vordefiniert</string>
     <string name="color_source_custom">Eigene Akzentfarbe</string>
-    <string name="settings_color_accent">Akzentfarbe</string>
     <string name="settings_color_pick_custom">Farbe wählen</string>
     <string name="palette_default">Indigo</string>
     <string name="palette_ocean">Ozean</string>
@@ -100,6 +95,12 @@
     <string name="app_detail_categories_title">Kategorien (mindestens eine ist erforderlich)</string>
     <string name="app_detail_category_selected">Ausgewählt</string>
     <string name="app_detail_icon_description">Anwendungssymbol</string>
+    <string name="app_detail_browse_icons">Icons durchsuchen</string>
+    <string name="app_detail_fetch_from_url">Von URL laden</string>
+    <string name="app_detail_icon_suggestions">Vorgeschlagene Icons</string>
+    <string name="app_detail_icon_catalog_title">Icon auswählen</string>
+    <string name="app_detail_icon_search_placeholder">Homelab-Icons suchen (z.B. Jellyfin, Grafana)…</string>
+    <string name="app_detail_icon_no_results">Keine passenden Icons gefunden.</string>
     <string name="settings_translucent_background_label">Durchscheinender Anwendungshintergrund</string>
     <string name="settings_translucent_background_hint">Entfernt Kartenrahmen und Symbolboxen für eine schlichtere Symbolansicht.</string>
     <string name="settings_telemetry_title">Telemetrie</string>

@@ -792,6 +792,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ImageUploadResponse'
+  /api/images/icons/search:
+    get:
+      tags:
+        - Image
+      summary: Search community homelab icon catalog (selfh.st/icons)
+      operationId: searchIcons
+      parameters:
+        - name: q
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 24
+            minimum: 1
+            maximum: 100
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/IconCatalogEntry'
+  /api/images/fetch-icon:
+    post:
+      tags:
+        - Image
+      summary: Fetch an icon from the selfh.st/icons catalog and store it locally
+      operationId: fetchIconFromCatalog
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IconFetchRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageUploadResponse'
+  /api/images/fetch-favicon:
+    post:
+      tags:
+        - Image
+      summary: Discover and fetch the best favicon/touch-icon from a target application URL
+      operationId: fetchFaviconFromUrl
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FaviconFetchRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageUploadResponse'
   /api/images/{filename}:
     get:
       tags:
@@ -1033,6 +1100,41 @@ components:
       type: object
       properties:
         filename:
+          type: string
+        url:
+          type: string
+
+    IconCatalogEntry:
+      type: object
+      properties:
+        reference:
+          type: string
+        name:
+          type: string
+        previewUrl:
+          type: string
+        format:
+          type: string
+        category:
+          type: string
+
+    IconFetchRequest:
+      type: object
+      required:
+        - reference
+      properties:
+        reference:
+          type: string
+        format:
+          type: string
+          description: Preferred format ("png", "svg", or "webp")
+
+    FaviconFetchRequest:
+      type: object
+      required:
+        - url
+      properties:
+        url:
           type: string
 
     ExportData:
