@@ -82,6 +82,15 @@ paths:
                 type: array
                 items:
                   type: string
+  /api/admin/layout/save-as-default:
+    post:
+      tags:
+        - Admin
+      summary: Save the current admin user's global category ordering and placements as the global default layout
+      operationId: saveLayoutAsGlobalDefault
+      responses:
+        '204':
+          description: No Content
 
   /api/applications:
     get:
@@ -191,7 +200,7 @@ paths:
     post:
       tags:
         - Application
-      summary: Move application between categories or reorder within category
+      summary: Move application between categories or reorder within category for the current user
       operationId: moveApplication
       parameters:
         - name: id
@@ -206,6 +215,35 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/MoveApplicationRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+  /api/applications/{id}/categories:
+    put:
+      tags:
+        - Application
+      summary: Set which categories an application appears in for the current user (supports multiple categories)
+      operationId: setApplicationCategories
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: array
+              items:
+                type: integer
+                format: int64
       responses:
         '200':
           description: OK
@@ -290,7 +328,7 @@ paths:
     get:
       tags:
         - Category
-      summary: Find all visible categories
+      summary: Find all visible categories for the current user
       operationId: findAllCategories
       parameters:
         - $ref: '#/components/parameters/pageParam'
@@ -298,6 +336,13 @@ paths:
         - $ref: '#/components/parameters/sortParam'
         - $ref: '#/components/parameters/filterParam'
         - $ref: '#/components/parameters/rangeParam'
+        - name: includeEmpty
+          in: query
+          required: false
+          description: Include empty global categories (e.g. for category picker dialogs)
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: OK
@@ -443,7 +488,7 @@ paths:
     post:
       tags:
         - Category
-      summary: Reorder applications within a category
+      summary: Reorder applications within a category for the current user
       operationId: reorderApplicationsInCategory
       parameters:
         - name: id
@@ -464,6 +509,45 @@ paths:
       responses:
         '200':
           description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+  /api/categories/{id}/sort-mode:
+    put:
+      tags:
+        - Category
+      summary: Update the current user's preferred application sort mode for a category
+      operationId: updateCategorySortMode
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateCategorySortModeRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+  /api/layout/reset:
+    post:
+      tags:
+        - Category
+      summary: Reset the current user's dashboard ordering and placements back to global defaults
+      operationId: resetUserLayout
+      responses:
+        '204':
+          description: No Content
 
   /api/users/current:
     get:
@@ -823,6 +907,19 @@ components:
           enum: [CUSTOM, ALPHABETICAL]
         description:
           type: string
+        isPersonal:
+          type: boolean
+          default: false
+          description: "True if this category is owned by the current user rather than being a global category"
+
+    UpdateCategorySortModeRequest:
+      type: object
+      required:
+        - applicationSortMode
+      properties:
+        applicationSortMode:
+          type: string
+          enum: [CUSTOM, ALPHABETICAL]
 
     CategoryReorderRequest:
       type: object
@@ -969,6 +1066,11 @@ components:
           enum: [CUSTOM, ALPHABETICAL]
         description:
           type: string
+        applications:
+          type: array
+          description: "Ordered list of application names in this category (preserves custom sort order)"
+          items:
+            type: string
 
     ApplicationExport:
       type: object

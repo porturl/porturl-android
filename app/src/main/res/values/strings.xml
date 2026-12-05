@@ -149,4 +149,22 @@
     <string name="settings_admin_error_import">Error importing data.</string>
     <string name="settings_admin_error_export">Error exporting data.</string>
 
+    <!-- Per-user Layout & Widget Reordering -->
+    <string name="manage_categories">Manage Categories</string>
+    <string name="manage_categories_hint">Select one or more categories for this application in your layout.</string>
+    <string name="personal_category_badge">Personal</string>
+    <string name="category_personal_toggle">Personal category (only visible to you)</string>
+    <string name="category_personal_hint">This category will be personal and only visible to you.</string>
+    <string name="sort_mode_switched_custom">Switched \"%s\" to custom sort order</string>
+    <string name="switch_to_alphabetical">Sort alphabetically</string>
+    <string name="switch_to_custom">Custom sort order</string>
+    <string name="reset_layout">Reset layout to default</string>
+    <string name="reset_layout_confirm">Reset your category order and application placements to the global default?</string>
+    <string name="reset_layout_success">Layout reset to default</string>
+    <string name="save_as_default_layout">Save as global default</string>
+    <string name="save_as_default_confirm">Save your current global category order and placements as the default for all users?</string>
+    <string name="save_as_default_success">Global default layout saved</string>
+    <string name="empty_category_drop_hint">Drop applications here</string>
+    <string name="select_at_least_one_category">Select at least one category</string>
+
 </resources>

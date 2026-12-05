@@ -4,8 +4,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -14,74 +15,62 @@ import org.friesoft.porturl.client.model.Application
 import org.friesoft.porturl.client.model.Category
 import org.friesoft.porturl.client.model.CategoryReorderRequest
 import org.friesoft.porturl.client.model.MoveApplicationRequest
+import org.friesoft.porturl.client.model.UpdateCategorySortModeRequest
 import org.friesoft.porturl.data.auth.AuthService
+import org.friesoft.porturl.data.repository.AdminRepository
 import org.friesoft.porturl.data.repository.ApplicationRepository
 import org.friesoft.porturl.data.repository.CategoryRepository
 import javax.inject.Inject
 
 /**
- * Represents a distinct item on the dashboard UI. It can be a category header
- * or an application tile. The 'key' is used for stable identification in lazy layouts.
+ * Single source of truth for a category widget and its ordered applications.
  */
-sealed class DashboardItem {
-    abstract val key: String
+data class CategoryWithApps(
+    val category: Category,
+    val applications: List<Application> = emptyList()
+)
 
-    data class CategoryItem(val category: Category) : DashboardItem() {
-        override val key: String = "category_${category.id}"
-    }
-
-    data class ApplicationItem(val application: Application, val parentCategoryId: Long) : DashboardItem() {
-        override val key: String = "app_${parentCategoryId}_${application.id}"
-    }
+sealed class UiNotice {
+    data class SortModeSwitchedToCustom(val categoryName: String) : UiNotice()
+    object LayoutResetSuccess : UiNotice()
+    object SavedAsGlobalDefault : UiNotice()
 }
 
 /**
- * Represents the complete state of the Application List screen.
+ * Complete state of the Application List screen.
  */
 data class ApplicationListState(
-    val allItems: List<DashboardItem> = emptyList(),
+    val categories: List<CategoryWithApps> = emptyList(),
+    val pickerCategories: List<Category> = emptyList(),
     val searchQuery: String = "",
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val notice: UiNotice? = null
 ) {
-    val groupedDashboardItems: Map<Category, List<Application>>
+    val isReorderEnabled: Boolean
+        get() = searchQuery.isBlank()
+
+    val filteredCategories: List<CategoryWithApps>
         get() {
-            val groupedMap = mutableMapOf<Category, MutableList<Application>>()
-            var currentCategory: Category? = null
-
-            allItems.forEach { item ->
-                when (item) {
-                    is DashboardItem.CategoryItem -> {
-                        currentCategory = item.category
-                        groupedMap.getOrPut(currentCategory) { mutableListOf() }
-                    }
-                    is DashboardItem.ApplicationItem -> {
-                        currentCategory?.let {
-                            groupedMap.getOrPut(it) { mutableListOf() }.add(item.application)
-                        }
+            if (searchQuery.isBlank()) return categories
+            val q = searchQuery.lowercase()
+            return categories.mapNotNull { entry ->
+                val catMatches = entry.category.name?.lowercase()?.contains(q) == true
+                val matchingApps = if (catMatches) {
+                    entry.applications
+                } else {
+                    entry.applications.filter { app ->
+                        app.name?.lowercase()?.contains(q) == true ||
+                            app.url?.lowercase()?.contains(q) == true
                     }
                 }
-            }
-
-            if (searchQuery.isBlank()) return groupedMap
-
-            val lowerCaseQuery = searchQuery.lowercase()
-            val filteredMap = mutableMapOf<Category, List<Application>>()
-
-            groupedMap.forEach { (category, applications) ->
-                val categoryNameMatches = category.name?.lowercase()?.contains(lowerCaseQuery) == true
-                val matchingApps = applications.filter { app ->
-                    categoryNameMatches || 
-                    app.name?.lowercase()?.contains(lowerCaseQuery) == true || 
-                    app.url?.lowercase()?.contains(lowerCaseQuery) == true
-                }
-
-                if (categoryNameMatches || matchingApps.isNotEmpty()) {
-                    filteredMap[category] = matchingApps
+                if (catMatches || matchingApps.isNotEmpty()) {
+                    entry.copy(applications = matchingApps)
+                } else {
+                    null
                 }
             }
-            return filteredMap
         }
 }
 
@@ -89,17 +78,12 @@ data class ApplicationListState(
 class ApplicationListViewModel @Inject constructor(
     private val applicationRepository: ApplicationRepository,
     private val categoryRepository: CategoryRepository,
+    private val adminRepository: AdminRepository,
     private val authService: AuthService
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ApplicationListState())
     val uiState = _uiState.asStateFlow()
-
-    private var persistenceJob: Job? = null
-    private val debounceTime = 1000L
-
-    private val categoryAppsMap = mutableMapOf<Long, List<Application>>()
-    private var currentCategories = listOf<Category>()
 
     init {
         loadData()
@@ -109,20 +93,32 @@ class ApplicationListViewModel @Inject constructor(
         _uiState.update { it.copy(searchQuery = query) }
     }
 
+    fun clearError() {
+        _uiState.update { it.copy(error = null) }
+    }
+
+    fun clearNotice() {
+        _uiState.update { it.copy(notice = null) }
+    }
+
     fun clearData() {
         Log.d("AppListViewModel", "Clearing data")
-        categoryAppsMap.clear()
-        currentCategories = emptyList()
-        _uiState.update { it.copy(allItems = emptyList(), error = null) }
+        _uiState.update {
+            it.copy(
+                categories = emptyList(),
+                pickerCategories = emptyList(),
+                error = null,
+                notice = null
+            )
+        }
     }
 
     fun refreshData() {
         if (_uiState.value.isRefreshing) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshing = true) }
+            _uiState.update { it.copy(isRefreshing = true, error = null) }
             try {
                 authService.forceTokenRefresh()
-                persistenceJob?.join()
                 loadAllItemsFromRepositories()
             } catch (e: Exception) {
                 Log.e("AppListViewModel", "Failed to refresh data", e)
@@ -147,182 +143,288 @@ class ApplicationListViewModel @Inject constructor(
         }
     }
 
-    private suspend fun loadAllItemsFromRepositories() {
-        val categories = categoryRepository.getAllCategories()
-        currentCategories = categories
-        
-        _uiState.update {
-            it.copy(allItems = buildDashboardItems(categories, emptyMap()))
-        }
+    private suspend fun loadAllItemsFromRepositories() = coroutineScope {
+        val fetchedCategories = categoryRepository.getAllCategories(includeEmpty = false)
+            .sortedWith(compareBy<Category> { it.sortOrder ?: Int.MAX_VALUE }.thenBy { it.id ?: Long.MAX_VALUE })
 
-        categories.forEach { category ->
-            category.id?.let { id ->
-                viewModelScope.launch {
+        val loadedEntries = fetchedCategories.map { cat ->
+            async {
+                val catId = cat.id
+                val apps = if (catId != null) {
                     try {
-                        val apps = categoryRepository.getApplicationsByCategory(id)
-                        categoryAppsMap[id] = apps
-                        updateUiItems()
+                        categoryRepository.getApplicationsByCategory(catId)
                     } catch (e: Exception) {
-                        Log.e("AppListViewModel", "Failed to load apps for category $id", e)
+                        Log.e("AppListViewModel", "Failed to load apps for category $catId", e)
+                        emptyList()
                     }
+                } else {
+                    emptyList()
                 }
+                CategoryWithApps(cat, apps)
             }
-        }
+        }.awaitAll()
+
+        _uiState.update { it.copy(categories = loadedEntries) }
     }
 
-    private fun updateUiItems() {
-        _uiState.update {
-            it.copy(allItems = buildDashboardItems(currentCategories, categoryAppsMap))
-        }
-    }
-
-    private fun buildDashboardItems(
-        categories: List<Category>, 
-        appsMap: Map<Long, List<Application>>
-    ): List<DashboardItem> {
-        val dashboardItems = mutableListOf<DashboardItem>()
-        categories.sortedBy { it.sortOrder }.forEach { category ->
-            dashboardItems.add(DashboardItem.CategoryItem(category))
-            val apps = appsMap[category.id ?: -1L]
-            apps?.forEach { app ->
-                dashboardItems.add(DashboardItem.ApplicationItem(app, category.id ?: -1L))
-            }
-        }
-        return dashboardItems
-    }
-
-    fun moveApplication(appId: Long?, fromCatId: Long, toCatId: Long, targetIndexInCat: Int) {
-        if (appId == null || appId == -1L) return
-        
-        val currentItems = _uiState.value.allItems.toMutableList()
-        val itemToMoveIndex = currentItems.indexOfFirst {
-            it is DashboardItem.ApplicationItem && it.application.id == appId && it.parentCategoryId == fromCatId
-        }
-        if (itemToMoveIndex == -1) return
-        val itemToMove = currentItems.removeAt(itemToMoveIndex) as DashboardItem.ApplicationItem
-
-        val targetCategoryIndex = currentItems.indexOfFirst {
-            it is DashboardItem.CategoryItem && it.category.id == toCatId
-        }
-        if (targetCategoryIndex == -1) return
-        val insertionIndex = targetCategoryIndex + 1 + targetIndexInCat
-
-        val newItem = itemToMove.copy(parentCategoryId = toCatId)
-        currentItems.add(insertionIndex, newItem)
-
-        // UI Update
-        _uiState.update { it.copy(allItems = currentItems) }
-        
-        // Remote Update
+    fun loadCategoriesForPicker() {
         viewModelScope.launch {
             try {
-                if (fromCatId == toCatId) {
-                    // Reorder within category
-                    val activeCatItems = currentItems.filter { it is DashboardItem.ApplicationItem && it.parentCategoryId == toCatId }
-                        .map { (it as DashboardItem.ApplicationItem).application.id ?: -1L }
-                    categoryRepository.reorderApplicationsInCategory(toCatId, activeCatItems)
-                } else {
-                    // Move between categories
-                    applicationRepository.moveApplication(appId, MoveApplicationRequest(
-                        fromCategoryId = fromCatId,
-                        toCategoryId = toCatId,
-                        targetIndex = targetIndexInCat
-                    ))
-                }
+                val all = categoryRepository.getAllCategories(includeEmpty = true)
+                    .sortedWith(compareBy<Category> { it.sortOrder ?: Int.MAX_VALUE }.thenBy { it.id ?: Long.MAX_VALUE })
+                _uiState.update { it.copy(pickerCategories = all) }
             } catch (e: Exception) {
-                Log.e("AppListViewModel", "Failed to move/reorder application", e)
-                refreshData() // Rollback on error
+                Log.e("AppListViewModel", "Failed to load picker categories", e)
             }
         }
     }
 
-    fun moveCategoryByDirection(categoryId: Long, direction: MoveDirection) {
-        val currentItems = _uiState.value.allItems.toMutableList()
-        val moveStartIndex = currentItems.indexOfFirst { it is DashboardItem.CategoryItem && it.category.id == categoryId }
-        if (moveStartIndex == -1) return
-        var moveEndIndex = moveStartIndex + 1
-        while (moveEndIndex < currentItems.size && currentItems[moveEndIndex] is DashboardItem.ApplicationItem) {
-            moveEndIndex++
-        }
-        val groupToMove = currentItems.subList(moveStartIndex, moveEndIndex).toList()
-
-        when (direction) {
-            MoveDirection.UP, MoveDirection.LEFT -> {
-                if (moveStartIndex == 0) return
-                var prevBlockStartIndex = moveStartIndex - 1
-                while (prevBlockStartIndex >= 0 && currentItems[prevBlockStartIndex] is DashboardItem.ApplicationItem) {
-                    prevBlockStartIndex--
-                }
-                if (prevBlockStartIndex < 0) return
-                val prevGroup = currentItems.subList(prevBlockStartIndex, moveStartIndex).toList()
-                currentItems.subList(prevBlockStartIndex, moveEndIndex).clear()
-                currentItems.addAll(prevBlockStartIndex, groupToMove)
-                currentItems.addAll(prevBlockStartIndex + groupToMove.size, prevGroup)
-            }
-            MoveDirection.DOWN, MoveDirection.RIGHT -> {
-                if (moveEndIndex >= currentItems.size) return
-                val nextBlockStartIndex = moveEndIndex
-                var nextBlockEndIndex = nextBlockStartIndex + 1
-                while (nextBlockEndIndex < currentItems.size && currentItems[nextBlockEndIndex] is DashboardItem.ApplicationItem) {
-                    nextBlockEndIndex++
-                }
-                val nextGroup = currentItems.subList(nextBlockStartIndex, nextBlockEndIndex).toList()
-                currentItems.subList(moveStartIndex, nextBlockEndIndex).clear()
-                currentItems.addAll(moveStartIndex, nextGroup)
-                currentItems.addAll(moveStartIndex + nextGroup.size, groupToMove)
+    /**
+     * Commits a full reordered list of category IDs (from live widget drag-and-drop).
+     * Snapshots previous order and rolls back cleanly on any API error.
+     */
+    fun commitCategoryOrder(orderedCategoryIds: List<Long>) {
+        val snapshot = _uiState.value.categories
+        val byId = snapshot.associateBy { it.category.id }
+        val reordered = orderedCategoryIds.mapNotNull { byId[it] }.toMutableList()
+        // Append any categories not in orderedCategoryIds defensively
+        snapshot.forEach { entry ->
+            if (entry.category.id != null && !orderedCategoryIds.contains(entry.category.id)) {
+                reordered.add(entry)
             }
         }
-        _uiState.update { it.copy(allItems = currentItems) }
-        persistCategoryOrder(currentItems)
-    }
-
-    enum class MoveDirection { UP, DOWN, LEFT, RIGHT }
-
-    fun moveCategory(fromCatId: Long, targetCategoryIndex: Int) {
-        val currentItems = _uiState.value.allItems.toMutableList()
-        val fromStartIndex = currentItems.indexOfFirst { it is DashboardItem.CategoryItem && it.category.id == fromCatId }
-        if (fromStartIndex == -1) return
-        var fromEndIndex = fromStartIndex + 1
-        while (fromEndIndex < currentItems.size && currentItems[fromEndIndex] is DashboardItem.ApplicationItem) {
-            fromEndIndex++
+        val withUpdatedSortOrder = reordered.mapIndexed { index, entry ->
+            entry.copy(category = entry.category.copy(sortOrder = index))
         }
-        val blockToMove = currentItems.subList(fromStartIndex, fromEndIndex).toList()
-        currentItems.subList(fromStartIndex, fromEndIndex).clear()
 
-        var categoryCount = 0
-        var insertAtIndex = currentItems.size
-        for (i in currentItems.indices) {
-            if (currentItems[i] is DashboardItem.CategoryItem) {
-                if (categoryCount == targetCategoryIndex) {
-                    insertAtIndex = i
-                    break
-                }
-                categoryCount++
-            }
+        if (withUpdatedSortOrder.map { it.category.id } == snapshot.map { it.category.id }) {
+            return
         }
-        if (insertAtIndex >= 0 && insertAtIndex <= currentItems.size) {
-            currentItems.addAll(insertAtIndex, blockToMove)
-            _uiState.update { it.copy(allItems = currentItems) }
-            persistCategoryOrder(currentItems)
-        }
-    }
 
-    private fun persistCategoryOrder(items: List<DashboardItem>) {
-        val requests = mutableListOf<CategoryReorderRequest>()
-        var order = 0
-        items.forEach { item ->
-            if (item is DashboardItem.CategoryItem) {
-                item.category.id?.let { id ->
-                    requests.add(CategoryReorderRequest(id, order))
-                }
-                order++
-            }
+        _uiState.update { it.copy(categories = withUpdatedSortOrder, error = null) }
+
+        val requests = withUpdatedSortOrder.mapIndexedNotNull { index, entry ->
+            entry.category.id?.let { id -> CategoryReorderRequest(id = id, sortOrder = index) }
         }
+
         viewModelScope.launch {
             try {
                 categoryRepository.reorderCategories(requests)
             } catch (e: Exception) {
                 Log.e("AppListViewModel", "Failed to persist category order", e)
+                _uiState.update {
+                    it.copy(
+                        categories = snapshot,
+                        error = "Failed to save category order: ${e.localizedMessage ?: "Server error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Reorders an application within the same category or moves it to another category.
+     * - Handles index adjustment safely (no off-by-one / out-of-bounds).
+     * - Auto-switches ALPHABETICAL -> CUSTOM on intra-category reorder with user notice.
+     * - Rolls back cleanly to pre-drag snapshot on any HTTP/network error.
+     */
+    fun moveApplication(appId: Long?, fromCatId: Long, toCatId: Long, targetIndexInCat: Int) {
+        if (appId == null || appId == -1L) return
+
+        val snapshot = _uiState.value.categories
+        val fromEntry = snapshot.find { it.category.id == fromCatId } ?: return
+        val toEntry = snapshot.find { it.category.id == toCatId } ?: return
+
+        val appIndex = fromEntry.applications.indexOfFirst { it.id == appId }
+        if (appIndex == -1) return
+        val movingApp = fromEntry.applications[appIndex]
+
+        if (fromCatId == toCatId) {
+            val mutableApps = fromEntry.applications.toMutableList()
+            mutableApps.removeAt(appIndex)
+            val adjustedTarget = if (targetIndexInCat > appIndex) {
+                targetIndexInCat - 1
+            } else {
+                targetIndexInCat
+            }.coerceIn(0, mutableApps.size)
+
+            if (adjustedTarget == appIndex) return
+            mutableApps.add(adjustedTarget, movingApp)
+
+            val wasAlphabetical = fromEntry.category.applicationSortMode == Category.ApplicationSortMode.ALPHABETICAL
+            val updatedCategory = if (wasAlphabetical) {
+                fromEntry.category.copy(applicationSortMode = Category.ApplicationSortMode.CUSTOM)
+            } else {
+                fromEntry.category
+            }
+
+            val updatedList = snapshot.map { entry ->
+                if (entry.category.id == fromCatId) {
+                    CategoryWithApps(updatedCategory, mutableApps)
+                } else {
+                    entry
+                }
+            }
+
+            _uiState.update {
+                it.copy(
+                    categories = updatedList,
+                    error = null,
+                    notice = if (wasAlphabetical) {
+                        UiNotice.SortModeSwitchedToCustom(fromEntry.category.name ?: "")
+                    } else {
+                        it.notice
+                    }
+                )
+            }
+
+            viewModelScope.launch {
+                try {
+                    val orderedIds = mutableApps.mapNotNull { it.id }
+                    val serverCat = categoryRepository.reorderApplicationsInCategory(toCatId, orderedIds)
+                    if (serverCat != null) {
+                        _uiState.update { state ->
+                            state.copy(
+                                categories = state.categories.map { entry ->
+                                    if (entry.category.id == toCatId) {
+                                        entry.copy(category = entry.category.copy(applicationSortMode = serverCat.applicationSortMode))
+                                    } else {
+                                        entry
+                                    }
+                                }
+                            )
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e("AppListViewModel", "Failed to reorder application", e)
+                    _uiState.update {
+                        it.copy(
+                            categories = snapshot,
+                            error = "Failed to save application order: ${e.localizedMessage ?: "Server error"}"
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        // Cross-category move
+        val updatedFromApps = fromEntry.applications.toMutableList().apply { removeAt(appIndex) }
+        val updatedToApps = toEntry.applications.toMutableList()
+        val existingInTarget = updatedToApps.indexOfFirst { it.id == appId }
+        if (existingInTarget != -1) {
+            updatedToApps.removeAt(existingInTarget)
+        }
+        val clampedTarget = targetIndexInCat.coerceIn(0, updatedToApps.size)
+        updatedToApps.add(clampedTarget, movingApp)
+
+        val updatedList = snapshot.map { entry ->
+            when (entry.category.id) {
+                fromCatId -> entry.copy(applications = updatedFromApps)
+                toCatId -> entry.copy(applications = updatedToApps)
+                else -> entry
+            }
+        }
+        _uiState.update { it.copy(categories = updatedList, error = null) }
+
+        viewModelScope.launch {
+            try {
+                val updatedTargetCat = applicationRepository.moveApplication(
+                    appId,
+                    MoveApplicationRequest(
+                        fromCategoryId = fromCatId,
+                        toCategoryId = toCatId,
+                        targetIndex = clampedTarget
+                    )
+                )
+                // If target is alphabetical, re-fetch its server-sorted order
+                val effectiveMode = updatedTargetCat?.applicationSortMode ?: toEntry.category.applicationSortMode
+                if (effectiveMode == Category.ApplicationSortMode.ALPHABETICAL) {
+                    val refreshedApps = categoryRepository.getApplicationsByCategory(toCatId)
+                    _uiState.update { state ->
+                        state.copy(
+                            categories = state.categories.map { entry ->
+                                if (entry.category.id == toCatId) entry.copy(applications = refreshedApps) else entry
+                            }
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e("AppListViewModel", "Failed to move application", e)
+                _uiState.update {
+                    it.copy(
+                        categories = snapshot,
+                        error = "Failed to move application: ${e.localizedMessage ?: "Server error"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun setApplicationCategories(appId: Long, categoryIds: List<Long>) {
+        if (categoryIds.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                applicationRepository.setApplicationCategories(appId, categoryIds)
+                loadAllItemsFromRepositories()
+            } catch (e: Exception) {
+                Log.e("AppListViewModel", "Failed to update application categories", e)
+                _uiState.update { it.copy(error = "Failed to update categories: ${e.localizedMessage ?: "Server error"}") }
+            }
+        }
+    }
+
+    fun toggleCategorySortMode(categoryId: Long, nextMode: Category.ApplicationSortMode) {
+        viewModelScope.launch {
+            try {
+                val reqMode = when (nextMode) {
+                    Category.ApplicationSortMode.ALPHABETICAL -> UpdateCategorySortModeRequest.ApplicationSortMode.ALPHABETICAL
+                    Category.ApplicationSortMode.CUSTOM -> UpdateCategorySortModeRequest.ApplicationSortMode.CUSTOM
+                }
+                val updated = categoryRepository.updateCategorySortMode(categoryId, reqMode)
+                val refreshedApps = categoryRepository.getApplicationsByCategory(categoryId)
+                _uiState.update { state ->
+                    state.copy(
+                        categories = state.categories.map { entry ->
+                            if (entry.category.id == categoryId) {
+                                entry.copy(
+                                    category = updated ?: entry.category.copy(applicationSortMode = nextMode),
+                                    applications = refreshedApps
+                                )
+                            } else {
+                                entry
+                            }
+                        }
+                    )
+                }
+            } catch (e: Exception) {
+                Log.e("AppListViewModel", "Failed to toggle category sort mode", e)
+                _uiState.update { it.copy(error = "Failed to update sort mode: ${e.localizedMessage ?: "Server error"}") }
+            }
+        }
+    }
+
+    fun resetUserLayout() {
+        viewModelScope.launch {
+            try {
+                categoryRepository.resetUserLayout()
+                loadAllItemsFromRepositories()
+                _uiState.update { it.copy(notice = UiNotice.LayoutResetSuccess) }
+            } catch (e: Exception) {
+                Log.e("AppListViewModel", "Failed to reset layout", e)
+                _uiState.update { it.copy(error = "Failed to reset layout: ${e.localizedMessage ?: "Server error"}") }
+            }
+        }
+    }
+
+    fun saveLayoutAsGlobalDefault() {
+        viewModelScope.launch {
+            try {
+                adminRepository.saveLayoutAsGlobalDefault()
+                _uiState.update { it.copy(notice = UiNotice.SavedAsGlobalDefault) }
+            } catch (e: Exception) {
+                Log.e("AppListViewModel", "Failed to save global default layout", e)
+                _uiState.update { it.copy(error = "Failed to save global default layout: ${e.localizedMessage ?: "Server error"}") }
             }
         }
     }

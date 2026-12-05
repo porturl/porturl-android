@@ -74,7 +74,8 @@ class ApplicationDetailViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.value = UiState(isLoading = true)
             try {
-                val allCategories = categoryRepository.getAllCategories()
+                val allCategories = categoryRepository.getAllCategories(includeEmpty = true)
+                    .filter { it.isPersonal != true }
                 val realms = try {
                     adminRepository.listRealms()
                 } catch (e: Exception) {

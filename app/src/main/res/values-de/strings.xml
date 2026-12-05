@@ -149,4 +149,22 @@
     <string name="settings_admin_error_import">Fehler beim Importieren der Daten.</string>
     <string name="settings_admin_error_export">Fehler beim Exportieren der Daten.</string>
 
+    <!-- Per-user Layout & Widget Reordering -->
+    <string name="manage_categories">Kategorien verwalten</string>
+    <string name="manage_categories_hint">Wählen Sie eine oder mehrere Kategorien für diese Anwendung in Ihrem Layout.</string>
+    <string name="personal_category_badge">Persönlich</string>
+    <string name="category_personal_toggle">Persönliche Kategorie (nur für Sie sichtbar)</string>
+    <string name="category_personal_hint">Diese Kategorie ist persönlich und nur für Sie sichtbar.</string>
+    <string name="sort_mode_switched_custom">Sortierung für \"%s\" auf benutzerdefiniert umgestellt</string>
+    <string name="switch_to_alphabetical">Alphabetisch sortieren</string>
+    <string name="switch_to_custom">Benutzerdefinierte Sortierung</string>
+    <string name="reset_layout">Layout auf Standard zurücksetzen</string>
+    <string name="reset_layout_confirm">Möchten Sie Ihre Kategoriereihenfolge und Anwendungszuordnungen auf den globalen Standard zurücksetzen?</string>
+    <string name="reset_layout_success">Layout auf Standard zurückgesetzt</string>
+    <string name="save_as_default_layout">Als globalen Standard speichern</string>
+    <string name="save_as_default_confirm">Ihre aktuelle globale Kategoriereihenfolge und Zuordnungen als Standard für alle Benutzer speichern?</string>
+    <string name="save_as_default_success">Globales Standardlayout gespeichert</string>
+    <string name="empty_category_drop_hint">Anwendungen hier ablegen</string>
+    <string name="select_at_least_one_category">Wählen Sie mindestens eine Kategorie aus</string>
+
 </resources>

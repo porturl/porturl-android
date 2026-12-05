@@ -3,47 +3,76 @@ package org.friesoft.porturl.data.repository
 import org.friesoft.porturl.client.api.CategoryApi
 import org.friesoft.porturl.client.model.Category
 import org.friesoft.porturl.client.model.CategoryReorderRequest
+import org.friesoft.porturl.client.model.UpdateCategorySortModeRequest
+import retrofit2.HttpException
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class CategoryRepository @Inject constructor(private val categoryApi: CategoryApi) {
 
-    suspend fun getAllCategories(): List<Category> {
-        return categoryApi.findAllCategories().body() ?: emptyList()
+    suspend fun getAllCategories(includeEmpty: Boolean = false): List<Category> {
+        val response = categoryApi.findAllCategories(includeEmpty = includeEmpty)
+        if (!response.isSuccessful) throw HttpException(response)
+        return response.body() ?: emptyList()
     }
 
     suspend fun getCategoryById(id: Long): Category {
-        return categoryApi.findCategoryById(id).body() ?: throw Exception("Category not found")
+        val response = categoryApi.findCategoryById(id)
+        if (!response.isSuccessful) throw HttpException(response)
+        return response.body() ?: throw Exception("Category not found")
     }
 
-    suspend fun createCategory(category: Category): Category = categoryApi.addCategory(category).body() ?: throw Exception("Failed to create category")
+    suspend fun createCategory(category: Category): Category {
+        val response = categoryApi.addCategory(category)
+        if (!response.isSuccessful) throw HttpException(response)
+        return response.body() ?: throw Exception("Failed to create category")
+    }
 
     suspend fun updateCategory(category: Category): Category {
-        return categoryApi.updateCategory(category.id ?: 0L, category).body() ?: throw Exception("Failed to update category")
+        val response = categoryApi.updateCategory(category.id ?: 0L, category)
+        if (!response.isSuccessful) throw HttpException(response)
+        return response.body() ?: throw Exception("Failed to update category")
     }
 
-    /**
-     * Deletes a category by its ID.
-     */
     suspend fun deleteCategory(id: Long) {
-        categoryApi.deleteCategory(id)
+        val response = categoryApi.deleteCategory(id)
+        if (!response.isSuccessful) throw HttpException(response)
     }
 
-    /**
-     * Sends a list of updated categories to the backend's batch-update endpoint.
-     */
     suspend fun reorderCategories(requests: List<CategoryReorderRequest>) {
         if (requests.isNotEmpty()) {
-            categoryApi.reorderCategories(requests)
+            val response = categoryApi.reorderCategories(requests)
+            if (!response.isSuccessful) throw HttpException(response)
         }
     }
 
     suspend fun getApplicationsByCategory(id: Long): List<org.friesoft.porturl.client.model.Application> {
-        return categoryApi.findApplicationsByCategory(id).body() ?: emptyList()
+        val response = categoryApi.findApplicationsByCategory(id)
+        if (!response.isSuccessful) throw HttpException(response)
+        return response.body() ?: emptyList()
     }
 
-    suspend fun reorderApplicationsInCategory(categoryId: Long, applicationIds: List<Long>) {
-        categoryApi.reorderApplicationsInCategory(categoryId, applicationIds)
+    suspend fun reorderApplicationsInCategory(categoryId: Long, applicationIds: List<Long>): Category? {
+        val response = categoryApi.reorderApplicationsInCategory(categoryId, applicationIds)
+        if (!response.isSuccessful) throw HttpException(response)
+        return response.body()
+    }
+
+    suspend fun updateCategorySortMode(
+        categoryId: Long,
+        sortMode: UpdateCategorySortModeRequest.ApplicationSortMode
+    ): Category? {
+        val response = categoryApi.updateCategorySortMode(
+            categoryId,
+            UpdateCategorySortModeRequest(applicationSortMode = sortMode)
+        )
+        if (!response.isSuccessful) throw HttpException(response)
+        return response.body()
+    }
+
+    suspend fun resetUserLayout() {
+        val response = categoryApi.resetUserLayout()
+        if (!response.isSuccessful) throw HttpException(response)
     }
 }

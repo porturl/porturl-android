@@ -41,4 +41,11 @@ class AdminRepository @Inject constructor(private val adminApi: AdminApi) {
             throw Exception("Failed to list realms: ${response.code()}")
         }
     }
+
+    suspend fun saveLayoutAsGlobalDefault() {
+        val response = adminApi.saveLayoutAsGlobalDefault()
+        if (!response.isSuccessful) {
+            throw Exception("Failed to save global default layout: ${response.code()}")
+        }
+    }
 }

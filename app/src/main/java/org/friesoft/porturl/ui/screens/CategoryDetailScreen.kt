@@ -1,11 +1,8 @@
 package org.friesoft.porturl.ui.screens
 
-import org.friesoft.porturl.ui.components.PortUrlTopAppBar
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,8 +13,10 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.collectLatest
 import org.friesoft.porturl.R
+import org.friesoft.porturl.client.model.Category
 import org.friesoft.porturl.ui.navigation.Navigator
 import org.friesoft.porturl.viewmodels.AppSharedViewModel
+import org.friesoft.porturl.viewmodels.AuthViewModel
 import org.friesoft.porturl.viewmodels.CategoryDetailViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -26,9 +25,11 @@ fun CategoryDetailScreen(
     navigator: Navigator,
     categoryId: Long,
     sharedViewModel: AppSharedViewModel,
-    viewModel: CategoryDetailViewModel = hiltViewModel(key = categoryId.toString())
+    viewModel: CategoryDetailViewModel = hiltViewModel(key = categoryId.toString()),
+    authViewModel: AuthViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val isAdmin by authViewModel.isAdmin.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(categoryId) {
@@ -62,7 +63,16 @@ fun CategoryDetailScreen(
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
                 is CategoryDetailViewModel.UiState.Success -> {
-                    var category by remember(state.category) { mutableStateOf(state.category) }
+                    val isNewCategory = state.category.id == null
+                    var category by remember(state.category, isAdmin) {
+                        mutableStateOf(
+                            if (isNewCategory && !isAdmin) {
+                                state.category.copy(isPersonal = true)
+                            } else {
+                                state.category
+                            }
+                        )
+                    }
 
                     Column(
                         modifier = Modifier
@@ -97,7 +107,7 @@ fun CategoryDetailScreen(
                             ) {
                                 Text(
                                     when (category.applicationSortMode) {
-                                        org.friesoft.porturl.client.model.Category.ApplicationSortMode.ALPHABETICAL -> stringResource(id = R.string.sort_mode_alphabetical)
+                                        Category.ApplicationSortMode.ALPHABETICAL -> stringResource(id = R.string.sort_mode_alphabetical)
                                         else -> stringResource(id = R.string.sort_mode_custom)
                                     }
                                 )
@@ -110,16 +120,44 @@ fun CategoryDetailScreen(
                                 DropdownMenuItem(
                                     text = { Text(stringResource(id = R.string.sort_mode_custom)) },
                                     onClick = {
-                                        category = category.copy(applicationSortMode = org.friesoft.porturl.client.model.Category.ApplicationSortMode.CUSTOM)
+                                        category = category.copy(applicationSortMode = Category.ApplicationSortMode.CUSTOM)
                                         expanded = false
                                     }
                                 )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(id = R.string.sort_mode_alphabetical)) },
                                     onClick = {
-                                        category = category.copy(applicationSortMode = org.friesoft.porturl.client.model.Category.ApplicationSortMode.ALPHABETICAL)
+                                        category = category.copy(applicationSortMode = Category.ApplicationSortMode.ALPHABETICAL)
                                         expanded = false
                                     }
+                                )
+                            }
+                        }
+
+                        if (isNewCategory) {
+                            if (isAdmin) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = stringResource(id = R.string.category_personal_toggle),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Switch(
+                                        checked = category.isPersonal == true,
+                                        onCheckedChange = { checked ->
+                                            category = category.copy(isPersonal = checked)
+                                        }
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = stringResource(id = R.string.category_personal_hint),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
@@ -133,7 +171,7 @@ fun CategoryDetailScreen(
                     }
                 }
             }
-            
+
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier.align(Alignment.BottomCenter)

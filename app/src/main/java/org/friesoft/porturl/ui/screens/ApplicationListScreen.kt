@@ -7,37 +7,31 @@
 
 package org.friesoft.porturl.ui.screens
 
-import android.view.ViewConfiguration
-import android.widget.Toast
-import androidx.activity.compose.LocalActivity
 import android.content.ActivityNotFoundException
 import android.content.Intent
-import androidx.activity.compose.BackHandler
+import android.widget.Toast
+import androidx.activity.compose.LocalActivity
 import androidx.browser.customtabs.CustomTabsIntent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
-import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
-import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
-import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -49,11 +43,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -65,13 +60,10 @@ import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.isTertiaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalViewConfiguration
-import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,9 +90,9 @@ import org.friesoft.porturl.ui.navigation.Routes
 import org.friesoft.porturl.ui.utils.HapticEffect
 import org.friesoft.porturl.ui.utils.VibrationHelper
 import org.friesoft.porturl.viewmodels.*
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
-// A sealed class to represent the item currently being dragged.
 private sealed class DraggingItem {
     abstract val key: String
     abstract val dragPosition: Offset
@@ -135,7 +127,6 @@ private sealed class DraggingItem {
     }
 }
 
-// Represents a potential drop location: a category and an index within it.
 private data class DropTarget(val categoryId: Long, val index: Int)
 
 private sealed interface CategoryDisplayItem {
@@ -155,12 +146,13 @@ fun ApplicationListRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val authState by authViewModel.authState.collectAsStateWithLifecycle()
+    val isAdmin by authViewModel.isAdmin.collectAsStateWithLifecycle()
     val shouldRefresh by sharedViewModel.shouldRefreshAppList.collectAsStateWithLifecycle()
     val userPreferences by settingsViewModel.userPreferences.collectAsStateWithLifecycle()
 
     val searchQuery by sharedViewModel.searchQuery.collectAsStateWithLifecycle()
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
-    
+
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -188,15 +180,20 @@ fun ApplicationListRoute(
 
     ApplicationListScreen(
         uiState = uiState,
+        isAdmin = isAdmin,
         layoutMode = userPreferences?.layoutMode ?: LayoutMode.GRID,
-        onCategoryDragEnd = viewModel::moveCategory,
+        onCommitCategoryOrder = viewModel::commitCategoryOrder,
         onMoveApplication = viewModel::moveApplication,
+        onSetApplicationCategories = viewModel::setApplicationCategories,
+        onLoadPickerCategories = viewModel::loadCategoriesForPicker,
+        onToggleCategorySortMode = viewModel::toggleCategorySortMode,
+        onResetUserLayout = viewModel::resetUserLayout,
+        onSaveLayoutAsGlobalDefault = viewModel::saveLayoutAsGlobalDefault,
+        onClearError = viewModel::clearError,
+        onClearNotice = viewModel::clearNotice,
         onRefresh = viewModel::refreshData,
-        onSearchQueryChanged = viewModel::onSearchQueryChanged,
         onApplicationClick = { app -> app.id?.let { sharedViewModel.openAppDetail(it) } },
         onCategoryClick = { category -> category.id?.let { sharedViewModel.openCategoryDetail(it) } },
-        onAddApplication = { sharedViewModel.openAppDetail(-1) },
-        onAddCategory = { sharedViewModel.openCategoryDetail(-1) },
         onDeleteApplication = viewModel::deleteApplication,
         onDeleteCategory = viewModel::deleteCategory,
         translucentBackground = userPreferences?.translucentBackground ?: false,
@@ -222,19 +219,23 @@ fun ApplicationListRoute(
     )
 }
 
-
 @Composable
 fun ApplicationListScreen(
     uiState: ApplicationListState,
+    isAdmin: Boolean,
     layoutMode: LayoutMode,
-    onCategoryDragEnd: (fromCatId: Long, targetCategoryIndex: Int) -> Unit,
+    onCommitCategoryOrder: (orderedCategoryIds: List<Long>) -> Unit,
     onMoveApplication: (appId: Long, fromCatId: Long, toCatId: Long, targetIndexInCat: Int) -> Unit,
+    onSetApplicationCategories: (appId: Long, categoryIds: List<Long>) -> Unit,
+    onLoadPickerCategories: () -> Unit,
+    onToggleCategorySortMode: (categoryId: Long, nextMode: Category.ApplicationSortMode) -> Unit,
+    onResetUserLayout: () -> Unit,
+    onSaveLayoutAsGlobalDefault: () -> Unit,
+    onClearError: () -> Unit,
+    onClearNotice: () -> Unit,
     onRefresh: () -> Unit,
-    onSearchQueryChanged: (String) -> Unit,
     onApplicationClick: (Application) -> Unit,
     onCategoryClick: (Category) -> Unit,
-    onAddApplication: () -> Unit,
-    onAddCategory: () -> Unit,
     onDeleteApplication: (id: Long) -> Unit,
     onDeleteCategory: (id: Long) -> Unit,
     translucentBackground: Boolean,
@@ -244,6 +245,9 @@ fun ApplicationListScreen(
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
     var itemToDelete by remember { mutableStateOf<Pair<String, Long?>?>(null) }
+    var manageCategoriesApp by remember { mutableStateOf<Application?>(null) }
+    var showResetLayoutConfirm by remember { mutableStateOf(false) }
+    var showSaveDefaultConfirm by remember { mutableStateOf(false) }
 
     val activity = LocalActivity.current!!
     val context = LocalContext.current
@@ -253,6 +257,8 @@ fun ApplicationListScreen(
     // --- Drag and Drop State ---
     var draggingItem by remember { mutableStateOf<DraggingItem?>(null) }
     var dropTargetInfo by remember { mutableStateOf<DropTarget?>(null) }
+    var reorderingCategories by remember { mutableStateOf<List<CategoryWithApps>?>(null) }
+    var lastCategorySwapAtMs by remember { mutableLongStateOf(0L) }
     var menuOpenAppId by remember { mutableStateOf<String?>(null) }
     var menuOpenOffset by remember { mutableStateOf(Offset.Zero) }
 
@@ -261,7 +267,7 @@ fun ApplicationListScreen(
     var frozenAppBounds by remember { mutableStateOf<Map<String, Rect>?>(null) }
 
     val listState = rememberLazyListState()
-    val gridState = rememberLazyStaggeredGridState()
+    val gridState = rememberLazyGridState()
     var listBounds by remember { mutableStateOf<Rect?>(null) }
     var lastPointerType by remember { mutableStateOf(PointerType.Touch) }
 
@@ -272,33 +278,34 @@ fun ApplicationListScreen(
         if (gridState.isScrollInProgress) onAppListInteraction()
     }
 
-    LaunchedEffect(draggingItem) {
+    // Auto-scroll during active drag near top/bottom edges
+    LaunchedEffect(draggingItem != null) {
         if (draggingItem != null) {
             while (true) {
                 val state = draggingItem
                 val isVisualDrag = state?.isVisualDragStarted ?: false
-
                 if (state != null && isVisualDrag) {
-                    val dragPos = state.dragPosition
-                    if (listBounds != null) {
-                        val topEdge = listBounds!!.top + 150f
-                        val bottomEdge = listBounds!!.bottom - 150f
-                        val y = dragPos.y
-
-                        var scrollDiff = 0f
-                        if (y < topEdge) {
-                            scrollDiff = -10f
-                        } else if (y > bottomEdge) {
-                            scrollDiff = 10f
+                    val bounds = listBounds
+                    if (bounds != null) {
+                        val topEdge = bounds.top + 150f
+                        val bottomEdge = bounds.bottom - 150f
+                        val y = state.dragPosition.y
+                        val scrollDiff = when {
+                            y < topEdge -> -14f
+                            y > bottomEdge -> 14f
+                            else -> 0f
                         }
-
                         if (scrollDiff != 0f) {
                             if (windowWidthSize == WindowWidthSizeClass.Compact) {
-                                if (listState.canScrollForward && scrollDiff > 0 || listState.canScrollBackward && scrollDiff < 0) {
+                                if ((listState.canScrollForward && scrollDiff > 0) ||
+                                    (listState.canScrollBackward && scrollDiff < 0)
+                                ) {
                                     listState.animateScrollBy(scrollDiff)
                                 }
                             } else {
-                                if (gridState.canScrollForward && scrollDiff > 0 || gridState.canScrollBackward && scrollDiff < 0) {
+                                if ((gridState.canScrollForward && scrollDiff > 0) ||
+                                    (gridState.canScrollBackward && scrollDiff < 0)
+                                ) {
                                     gridState.animateScrollBy(scrollDiff)
                                 }
                             }
@@ -310,7 +317,27 @@ fun ApplicationListScreen(
         }
     }
 
-    uiState.error?.let { LaunchedEffect(it) { snackbarHostState.showSnackbar(message = it) } }
+    uiState.error?.let { msg ->
+        LaunchedEffect(msg) {
+            snackbarHostState.showSnackbar(message = msg)
+            onClearError()
+        }
+    }
+
+    uiState.notice?.let { notice ->
+        val message = when (notice) {
+            is UiNotice.SortModeSwitchedToCustom ->
+                context.getString(R.string.sort_mode_switched_custom, notice.categoryName)
+            UiNotice.LayoutResetSuccess ->
+                context.getString(R.string.reset_layout_success)
+            UiNotice.SavedAsGlobalDefault ->
+                context.getString(R.string.save_as_default_success)
+        }
+        LaunchedEffect(notice) {
+            snackbarHostState.showSnackbar(message = message)
+            onClearNotice()
+        }
+    }
 
     if (itemToDelete != null) {
         val itemType = if (itemToDelete!!.first == "Application") stringResource(id = R.string.item_type_application)
@@ -329,57 +356,112 @@ fun ApplicationListScreen(
         }
     }
 
+    if (showResetLayoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetLayoutConfirm = false },
+            title = { Text(stringResource(id = R.string.reset_layout)) },
+            text = { Text(stringResource(id = R.string.reset_layout_confirm)) },
+            confirmButton = {
+                Button(onClick = {
+                    showResetLayoutConfirm = false
+                    onResetUserLayout()
+                }) { Text(stringResource(id = R.string.ok)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetLayoutConfirm = false }) {
+                    Text(stringResource(id = R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showSaveDefaultConfirm) {
+        AlertDialog(
+            onDismissRequest = { showSaveDefaultConfirm = false },
+            title = { Text(stringResource(id = R.string.save_as_default_layout)) },
+            text = { Text(stringResource(id = R.string.save_as_default_confirm)) },
+            confirmButton = {
+                Button(onClick = {
+                    showSaveDefaultConfirm = false
+                    onSaveLayoutAsGlobalDefault()
+                }) { Text(stringResource(id = R.string.save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveDefaultConfirm = false }) {
+                    Text(stringResource(id = R.string.cancel))
+                }
+            }
+        )
+    }
+
+    manageCategoriesApp?.let { app ->
+        val currentIds = remember(app.id, uiState.categories) {
+            uiState.categories
+                .filter { entry -> entry.applications.any { it.id == app.id } }
+                .mapNotNull { it.category.id }
+        }
+        val availableCategories = remember(uiState.pickerCategories, uiState.categories) {
+            if (uiState.pickerCategories.isNotEmpty()) uiState.pickerCategories
+            else uiState.categories.map { it.category }
+        }
+        ManageCategoriesAlertDialog(
+            app = app,
+            availableCategories = availableCategories,
+            initialSelectedIds = currentIds,
+            onDismiss = { manageCategoriesApp = null },
+            onSave = { selectedIds ->
+                app.id?.let { onSetApplicationCategories(it, selectedIds) }
+                manageCategoriesApp = null
+            }
+        )
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { padding ->
-        Box(modifier = Modifier
-            .padding(padding)
-            .statusBarsPadding()
-            .onGloballyPositioned { listBounds = it.boundsInRoot() }
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                        val type = when {
-                            event.type == PointerEventType.Scroll -> PointerType.Mouse
-                            event.changes.any { it.type == PointerType.Mouse } -> PointerType.Mouse
-                            event.changes.any { it.type == PointerType.Touch } -> PointerType.Touch
-                            else -> null
-                        }
-                        if (type != null) {
-                            lastPointerType = type
+        Box(
+            modifier = Modifier
+                .padding(padding)
+                .statusBarsPadding()
+                .onGloballyPositioned { listBounds = it.boundsInRoot() }
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val type = when {
+                                event.type == PointerEventType.Scroll -> PointerType.Mouse
+                                event.changes.any { it.type == PointerType.Mouse } -> PointerType.Mouse
+                                event.changes.any { it.type == PointerType.Touch } -> PointerType.Touch
+                                else -> null
+                            }
+                            if (type != null) {
+                                lastPointerType = type
+                            }
                         }
                     }
                 }
-            }
         ) {
             Column(Modifier.fillMaxSize()) {
                 val screenContent = @Composable {
-                    val groupedItems = uiState.groupedDashboardItems
-                    val sortedCategories = uiState.allItems.mapNotNull {
-                        (it as? DashboardItem.CategoryItem)?.category
-                    }
+                    val displayedCategories = reorderingCategories ?: uiState.filteredCategories
 
                     when {
                         uiState.isLoading -> FullScreenLoader()
-                        groupedItems.isEmpty() && !uiState.isRefreshing -> EmptyState(uiState.searchQuery.isNotBlank())
+                        displayedCategories.isEmpty() && !uiState.isRefreshing ->
+                            EmptyState(uiState.searchQuery.isNotBlank())
                         else -> {
-                            val onDragStart: (Application, Category, String, Offset, Offset, IntSize, @Composable () -> Unit) -> Unit =
+                            val onAppDragStart: (Application, Category, String, Offset, Offset, IntSize, @Composable () -> Unit) -> Unit =
                                 { app, cat, key, absPos, relPos, size, composable ->
                                     VibrationHelper.vibrate(context, HapticEffect.LongClick)
                                     menuOpenAppId = null
-                                    menuOpenOffset = relPos // Set offset immediately to prevent jumping if menu shows early
+                                    menuOpenOffset = relPos
                                     frozenAppBounds = applicationBounds.mapNotNull { (appKey, rect) ->
                                         val parts = appKey.split("_")
                                         if (parts.size >= 2) {
                                             val catId = parts[1].toLongOrNull()
-                                            if (catId != null) {
-                                                val catRect = categoryBounds[catId]
-                                                if (catRect != null) {
-                                                    appKey to rect.translate(-catRect.topLeft)
-                                                } else null
-                                            } else null
+                                            val catRect = catId?.let { categoryBounds[it] }
+                                            if (catRect != null) appKey to rect.translate(-catRect.topLeft) else null
                                         } else null
                                     }.toMap()
                                     draggingItem = DraggingItem.App(
@@ -389,8 +471,12 @@ fun ApplicationListScreen(
 
                             val onCategoryDragStart: (Category, Offset, Offset, IntSize, @Composable () -> Unit) -> Unit =
                                 { category, absPos, relPos, size, composable ->
-                                    VibrationHelper.vibrate(context, HapticEffect.DragStarted)
-                                    draggingItem = DraggingItem.CategoryItem(category, absPos, relPos, size, composable)
+                                    if (uiState.isReorderEnabled) {
+                                        VibrationHelper.vibrate(context, HapticEffect.DragStarted)
+                                        reorderingCategories = uiState.filteredCategories
+                                        lastCategorySwapAtMs = 0L
+                                        draggingItem = DraggingItem.CategoryItem(category, absPos, relPos, size, composable)
+                                    }
                                 }
 
                             val onDrag: (Offset) -> Unit = { dragAmount ->
@@ -399,7 +485,8 @@ fun ApplicationListScreen(
                                         is DraggingItem.App -> {
                                             val newAccumulatedOffset = state.accumulatedOffset + dragAmount
                                             val threshold = with(density) { 20.dp.toPx() }
-                                            val isVisualDrag = state.isVisualDragStarted || newAccumulatedOffset.getDistance() > threshold
+                                            val isVisualDrag = uiState.isReorderEnabled &&
+                                                (state.isVisualDragStarted || newAccumulatedOffset.getDistance() > threshold)
 
                                             if (isVisualDrag && !state.isVisualDragStarted) {
                                                 VibrationHelper.vibrate(context, HapticEffect.DragStarted)
@@ -417,132 +504,188 @@ fun ApplicationListScreen(
                                     }
                                     draggingItem = nextState
 
-                                    val isVisualDrag = nextState.isVisualDragStarted
+                                    if (nextState.isVisualDragStarted) {
+                                        when (nextState) {
+                                            is DraggingItem.App -> {
+                                                val targetCatId = categoryBounds.entries.find { (_, rect) ->
+                                                    rect.contains(nextState.dragPosition)
+                                                }?.key
 
-                                    if (isVisualDrag) {
-                                        var newDropTarget: DropTarget? = null
+                                                var newDropTarget: DropTarget? = null
+                                                if (targetCatId != null) {
+                                                    val appsInTarget = uiState.categories
+                                                        .find { it.category.id == targetCatId }
+                                                        ?.applications
+                                                        .orEmpty()
 
-                                        if (nextState is DraggingItem.App) {
-                                            val targetCatId = categoryBounds.entries.find { (_, rect) ->
-                                                rect.contains(nextState.dragPosition)
-                                            }?.key
-
-                                            if (targetCatId != null) {
-                                                val appsInTargetCategory = uiState.allItems
-                                                    .filterIsInstance<DashboardItem.ApplicationItem>()
-                                                    .filter { it.parentCategoryId == targetCatId }
-
-                                                val boundsSource = frozenAppBounds ?: applicationBounds
-
-                                                val targetIndex = if (appsInTargetCategory.isEmpty()) {
-                                                    0
-                                                } else {
-                                                    val catRect = categoryBounds[targetCatId]
-                                                    val relativeDragPos = if (frozenAppBounds != null && catRect != null) {
-                                                        nextState.dragPosition - catRect.topLeft
+                                                    val boundsSource = frozenAppBounds ?: applicationBounds
+                                                    val targetIndex = if (appsInTarget.isEmpty()) {
+                                                        0
                                                     } else {
-                                                        nextState.dragPosition
-                                                    }
+                                                        val catRect = categoryBounds[targetCatId]
+                                                        val relativeDragPos = if (frozenAppBounds != null && catRect != null) {
+                                                            nextState.dragPosition - catRect.topLeft
+                                                        } else {
+                                                            nextState.dragPosition
+                                                        }
 
-                                                    val closestApp = appsInTargetCategory.minByOrNull { item ->
-                                                        if (item.key == nextState.key) return@minByOrNull Float.MAX_VALUE
-                                                        val bounds = boundsSource[item.key] ?: return@minByOrNull Float.MAX_VALUE
-                                                        (bounds.center - relativeDragPos).getDistance()
-                                                    }
+                                                        val closestApp = appsInTarget.minByOrNull { app ->
+                                                            val appKey = "app_${targetCatId}_${app.id}"
+                                                            if (appKey == nextState.key) return@minByOrNull Float.MAX_VALUE
+                                                            val bounds = boundsSource[appKey] ?: return@minByOrNull Float.MAX_VALUE
+                                                            (bounds.center - relativeDragPos).getDistance()
+                                                        }
 
-                                                    if (closestApp != null) {
-                                                        val closestBounds = boundsSource.getValue(closestApp.key)
-                                                        val closestIndex = appsInTargetCategory.indexOf(closestApp)
-                                                        if (relativeDragPos.x < closestBounds.center.x) closestIndex else closestIndex + 1
-                                                    } else {
-                                                        appsInTargetCategory.size
+                                                        if (closestApp != null) {
+                                                            val closestKey = "app_${targetCatId}_${closestApp.id}"
+                                                            val closestBounds = boundsSource[closestKey]
+                                                            val closestIndex = appsInTarget.indexOf(closestApp)
+                                                            if (closestBounds != null) {
+                                                                val insertBefore = if (layoutMode == LayoutMode.LIST) {
+                                                                    // Vertical list mode: compare Y axis!
+                                                                    relativeDragPos.y < closestBounds.center.y
+                                                                } else {
+                                                                    // Grid mode: compare row first, then X axis
+                                                                    val sameRow = abs(relativeDragPos.y - closestBounds.center.y) <
+                                                                        (closestBounds.height * 0.6f).coerceAtLeast(24f)
+                                                                    if (sameRow) {
+                                                                        relativeDragPos.x < closestBounds.center.x
+                                                                    } else {
+                                                                        relativeDragPos.y < closestBounds.center.y
+                                                                    }
+                                                                }
+                                                                if (insertBefore) closestIndex else closestIndex + 1
+                                                            } else {
+                                                                appsInTarget.size
+                                                            }
+                                                        } else {
+                                                            appsInTarget.size
+                                                        }
+                                                    }
+                                                    newDropTarget = DropTarget(targetCatId, targetIndex)
+                                                }
+                                                if (newDropTarget != dropTargetInfo) {
+                                                    VibrationHelper.vibrate(context, HapticEffect.DragCellHover)
+                                                }
+                                                dropTargetInfo = newDropTarget
+                                            }
+                                            is DraggingItem.CategoryItem -> {
+                                                // Live Android/KDE Plasma widget reflow during category drag!
+                                                val draggedCatId = nextState.category.id
+                                                val currentList = reorderingCategories
+                                                val now = System.currentTimeMillis()
+                                                if (draggedCatId != null && currentList != null && now - lastCategorySwapAtMs > 120L) {
+                                                    val hoveredCatId = categoryBounds.entries.find { (catId, rect) ->
+                                                        catId != draggedCatId && rect.contains(nextState.dragPosition)
+                                                    }?.key
+
+                                                    if (hoveredCatId != null) {
+                                                        val fromIdx = currentList.indexOfFirst { it.category.id == draggedCatId }
+                                                        val toIdx = currentList.indexOfFirst { it.category.id == hoveredCatId }
+                                                        if (fromIdx != -1 && toIdx != -1 && fromIdx != toIdx) {
+                                                            val mutable = currentList.toMutableList()
+                                                            val moved = mutable.removeAt(fromIdx)
+                                                            mutable.add(toIdx, moved)
+                                                            reorderingCategories = mutable
+                                                            lastCategorySwapAtMs = now
+                                                            VibrationHelper.vibrate(context, HapticEffect.DragCellHover)
+                                                        }
                                                     }
                                                 }
-                                                newDropTarget = DropTarget(targetCatId, targetIndex)
                                             }
-                                        } else if (nextState is DraggingItem.CategoryItem) {
-                                             val targetCatEntry = categoryBounds.entries.find { (_, rect) ->
-                                                 rect.contains(nextState.dragPosition)
-                                             }
-                                             if (targetCatEntry != null) {
-                                                  val targetCatId = targetCatEntry.key
-                                                  val targetIndex = uiState.allItems.asSequence()
-                                                        .filterIsInstance<DashboardItem.CategoryItem>()
-                                                        .map { it.category.id }
-                                                        .indexOf(targetCatId)
-
-                                                  if (targetIndex != -1) {
-                                                      newDropTarget = DropTarget(targetCatId, targetIndex)
-                                                  }
-                                             }
                                         }
-                                        if (newDropTarget != dropTargetInfo) {
-                                            VibrationHelper.vibrate(context, HapticEffect.DragCellHover)
-                                        }
-                                        dropTargetInfo = newDropTarget
                                     }
                                 }
                             }
 
                             val onDragEnd: () -> Unit = {
                                 draggingItem?.let { state ->
-                                    if (state is DraggingItem.App && !state.isVisualDragStarted) {
-                                        menuOpenAppId = state.key
-                                        menuOpenOffset = state.itemOffset
-                                    } else {
-                                        dropTargetInfo?.let { target ->
-                                            if (state is DraggingItem.App) {
-                                                state.application.id?.let { appId ->
-                                                    state.fromCategory.id?.let { fromCatId ->
-                                                        onMoveApplication(appId, fromCatId, target.categoryId, target.index)
+                                    when (state) {
+                                        is DraggingItem.App -> {
+                                            if (!state.isVisualDragStarted) {
+                                                menuOpenAppId = state.key
+                                                menuOpenOffset = state.itemOffset
+                                            } else {
+                                                dropTargetInfo?.let { target ->
+                                                    state.application.id?.let { appId ->
+                                                        state.fromCategory.id?.let { fromCatId ->
+                                                            onMoveApplication(appId, fromCatId, target.categoryId, target.index)
+                                                        }
                                                     }
                                                 }
-                                            } else if (state is DraggingItem.CategoryItem) {
-                                                state.category.id?.let { onCategoryDragEnd(it, target.index) }
+                                            }
+                                        }
+                                        is DraggingItem.CategoryItem -> {
+                                            reorderingCategories?.let { finalOrder ->
+                                                val orderedIds = finalOrder.mapNotNull { it.category.id }
+                                                if (orderedIds.isNotEmpty()) {
+                                                    onCommitCategoryOrder(orderedIds)
+                                                }
                                             }
                                         }
                                     }
                                 }
                                 draggingItem = null
                                 dropTargetInfo = null
+                                reorderingCategories = null
                                 frozenAppBounds = null
                             }
 
-                            val categoriesToShow = sortedCategories.filter { groupedItems.containsKey(it) }
-                            val renderCategory: @Composable (Category, Modifier, Modifier) -> Unit = { category, baseModifier, animateModifier ->
-                                val applications = groupedItems[category].orEmpty()
-                                CategoryColumn(
-                                    category = category,
-                                    applications = applications,
-                                    layoutMode = layoutMode,
-                                    dropTargetInfo = dropTargetInfo,
-                                    draggingItem = draggingItem,
-                                    menuOpenAppId = menuOpenAppId,
-                                    menuOpenOffset = menuOpenOffset,
-                                    onMenuDismiss = { menuOpenAppId = null },
-                                    onAppMenuOpen = { key, offset ->
-                                        menuOpenAppId = key
-                                        menuOpenOffset = offset
-                                    },
-                                    onCategoryClick = onCategoryClick,
-                                    onDeleteCategory = { itemToDelete = "Category" to category.id },
-                                    onApplicationClick = onApplicationClick,
-                                    onDeleteApplication = { app -> itemToDelete = "Application" to app.id },
-                                    onAppDragStart = onDragStart,
-                                    onCategoryDragStart = onCategoryDragStart,
-                                    onDrag = onDrag,
-                                    onDragEnd = onDragEnd,
-                                    onAppBoundsChanged = { key, rect -> applicationBounds[key] = rect },
-                                    translucentBackground = translucentBackground,
-                                    onOpenAppUrl = onOpenAppUrl,
-                                    isolatedAuthManager = isolatedAuthManager,
-                                    modifier = baseModifier
-                                        .onGloballyPositioned { coords ->
-                                            category.id?.let { id -> categoryBounds[id] = coords.boundsInRoot() }
-                                        }
-                                        .then(animateModifier)
-                                )
+                            val onDragCancel: () -> Unit = {
+                                draggingItem = null
+                                dropTargetInfo = null
+                                reorderingCategories = null
+                                frozenAppBounds = null
                             }
+
+                            val renderCategory: @Composable (CategoryWithApps, Modifier, Modifier) -> Unit =
+                                { entry, baseModifier, animateModifier ->
+                                    val category = entry.category
+                                    val applications = entry.applications
+                                    CategoryColumn(
+                                        category = category,
+                                        applications = applications,
+                                        layoutMode = layoutMode,
+                                        isAdmin = isAdmin,
+                                        isReorderEnabled = uiState.isReorderEnabled,
+                                        dropTargetInfo = dropTargetInfo,
+                                        draggingItem = draggingItem,
+                                        menuOpenAppId = menuOpenAppId,
+                                        menuOpenOffset = menuOpenOffset,
+                                        onMenuDismiss = { menuOpenAppId = null },
+                                        onAppMenuOpen = { key, offset ->
+                                            menuOpenAppId = key
+                                            menuOpenOffset = offset
+                                        },
+                                        onCategoryClick = onCategoryClick,
+                                        onDeleteCategory = { itemToDelete = "Category" to category.id },
+                                        onToggleSortMode = { nextMode ->
+                                            category.id?.let { onToggleCategorySortMode(it, nextMode) }
+                                        },
+                                        onResetLayoutClick = { showResetLayoutConfirm = true },
+                                        onSaveAsDefaultClick = { showSaveDefaultConfirm = true },
+                                        onApplicationClick = onApplicationClick,
+                                        onManageAppCategories = { app ->
+                                            onLoadPickerCategories()
+                                            manageCategoriesApp = app
+                                        },
+                                        onDeleteApplication = { app -> itemToDelete = "Application" to app.id },
+                                        onAppDragStart = onAppDragStart,
+                                        onCategoryDragStart = onCategoryDragStart,
+                                        onDrag = onDrag,
+                                        onDragEnd = onDragEnd,
+                                        onDragCancel = onDragCancel,
+                                        onAppBoundsChanged = { key, rect -> applicationBounds[key] = rect },
+                                        translucentBackground = translucentBackground,
+                                        onOpenAppUrl = onOpenAppUrl,
+                                        isolatedAuthManager = isolatedAuthManager,
+                                        modifier = baseModifier
+                                            .onGloballyPositioned { coords ->
+                                                category.id?.let { id -> categoryBounds[id] = coords.boundsInRoot() }
+                                            }
+                                            .then(animateModifier)
+                                    )
+                                }
 
                             if (windowWidthSize == WindowWidthSizeClass.Compact) {
                                 LazyColumn(
@@ -551,21 +694,21 @@ fun ApplicationListScreen(
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
-                                    itemsIndexed(categoriesToShow, key = { _, cat -> "cat_${cat.id}" }) { _, category ->
-                                        renderCategory(category, Modifier.fillMaxWidth(), Modifier.animateItem())
+                                    items(displayedCategories, key = { "cat_${it.category.id}" }) { entry ->
+                                        renderCategory(entry, Modifier.fillMaxWidth(), Modifier.animateItem())
                                     }
                                 }
                             } else {
-                                LazyVerticalStaggeredGrid(
+                                LazyVerticalGrid(
                                     state = gridState,
-                                    columns = StaggeredGridCells.Adaptive(minSize = 300.dp),
+                                    columns = GridCells.Adaptive(minSize = 320.dp),
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    verticalItemSpacing = 16.dp
+                                    verticalArrangement = Arrangement.spacedBy(16.dp)
                                 ) {
-                                    itemsIndexed(categoriesToShow, key = { _, cat -> "cat_${cat.id}" }) { _, category ->
-                                        renderCategory(category, Modifier, Modifier.animateItem())
+                                    items(displayedCategories, key = { "cat_${it.category.id}" }) { entry ->
+                                        renderCategory(entry, Modifier.fillMaxWidth(), Modifier.animateItem())
                                     }
                                 }
                             }
@@ -582,12 +725,7 @@ fun ApplicationListScreen(
 
                 val mouseScrollFilter = remember(lastPointerType) {
                     object : NestedScrollConnection {
-                        override fun onPreScroll(
-                            available: Offset,
-                            source: NestedScrollSource
-                        ): Offset {
-                            // If it's a mouse and we are trying to pull down (available.y > 0)
-                            // AND we are already at the top (!canScrollBackward), consume it early.
+                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                             if (lastPointerType == PointerType.Mouse && available.y > 0 && !canScrollBackward.value) {
                                 return available
                             }
@@ -599,7 +737,6 @@ fun ApplicationListScreen(
                             available: Offset,
                             source: NestedScrollSource
                         ): Offset {
-                            // If it's a mouse and there's remaining "pull down" delta that the list didn't use (at the top), consume it.
                             if (lastPointerType == PointerType.Mouse && available.y > 0) {
                                 return available
                             }
@@ -607,7 +744,6 @@ fun ApplicationListScreen(
                         }
 
                         override suspend fun onPreFling(available: Velocity): Velocity {
-                            // Block mouse "flings" (fast scrolls) when at the top.
                             if (lastPointerType == PointerType.Mouse && available.y > 0 && !canScrollBackward.value) {
                                 return available
                             }
@@ -615,7 +751,6 @@ fun ApplicationListScreen(
                         }
 
                         override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                            // Block remaining mouse fling velocity that the list didn't consume (at the top).
                             if (lastPointerType == PointerType.Mouse && available.y > 0) {
                                 return available
                             }
@@ -639,26 +774,31 @@ fun ApplicationListScreen(
                 }
             }
 
+            // Floating lifted drag preview (full widget card for categories, lifted tile for apps)
             draggingItem?.let { state ->
-                val isVisualDrag = state.isVisualDragStarted
-                if (isVisualDrag) {
-                    val scale by animateFloatAsState(targetValue = 1.1f, label = "DragScale")
-                    val elevation by animateDpAsState(targetValue = 8.dp, label = "DragElevation")
+                if (state.isVisualDragStarted) {
+                    val targetScale = if (state is DraggingItem.CategoryItem) 1.03f else 1.08f
+                    val targetElevation = if (state is DraggingItem.CategoryItem) 12.dp else 8.dp
+                    val scale by animateFloatAsState(targetValue = targetScale, label = "DragScale")
+                    val elevation by animateDpAsState(targetValue = targetElevation, label = "DragElevation")
                     val parentOffset = listBounds?.topLeft ?: Offset.Zero
                     Box(modifier = Modifier.fillMaxSize()) {
-                        Box(modifier = Modifier
-                            .offset {
-                                IntOffset(
-                                    (state.dragPosition.x - state.itemOffset.x - parentOffset.x).roundToInt(),
-                                    (state.dragPosition.y - state.itemOffset.y - parentOffset.y).roundToInt()
-                                )
-                            }
-                            .zIndex(1f)
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                                shadowElevation = elevation.toPx()
-                            }
+                        Box(
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        (state.dragPosition.x - state.itemOffset.x - parentOffset.x).roundToInt(),
+                                        (state.dragPosition.y - state.itemOffset.y - parentOffset.y).roundToInt()
+                                    )
+                                }
+                                .zIndex(10f)
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    shadowElevation = elevation.toPx()
+                                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp)
+                                    clip = false
+                                }
                         ) {
                             state.composable()
                         }
@@ -691,6 +831,8 @@ private fun CategoryColumn(
     category: Category,
     applications: List<Application>,
     layoutMode: LayoutMode,
+    isAdmin: Boolean,
+    isReorderEnabled: Boolean,
     dropTargetInfo: DropTarget?,
     draggingItem: DraggingItem?,
     menuOpenAppId: String?,
@@ -699,172 +841,354 @@ private fun CategoryColumn(
     onAppMenuOpen: (String, Offset) -> Unit,
     onCategoryClick: (Category) -> Unit,
     onDeleteCategory: () -> Unit,
+    onToggleSortMode: (Category.ApplicationSortMode) -> Unit,
+    onResetLayoutClick: () -> Unit,
+    onSaveAsDefaultClick: () -> Unit,
     onApplicationClick: (Application) -> Unit,
+    onManageAppCategories: (Application) -> Unit,
     onDeleteApplication: (Application) -> Unit,
     onAppDragStart: (Application, Category, String, Offset, Offset, IntSize, @Composable () -> Unit) -> Unit,
     onCategoryDragStart: (Category, Offset, Offset, IntSize, @Composable () -> Unit) -> Unit,
     onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     onAppBoundsChanged: (key: String, bounds: Rect) -> Unit,
     modifier: Modifier = Modifier,
     translucentBackground: Boolean,
     onOpenAppUrl: (Application) -> Unit,
     isolatedAuthManager: IsolatedAuthManager
 ) {
-    val isDropTarget = dropTargetInfo?.categoryId == category.id
-    val borderDp by animateDpAsState(if (isDropTarget) 2.dp else 0.dp, label = "DropTargetBorder")
+    val isBeingDraggedAsCategory =
+        draggingItem is DraggingItem.CategoryItem && draggingItem.category.id == category.id
+    val isAppDropTarget =
+        draggingItem is DraggingItem.App && dropTargetInfo?.categoryId == category.id
+    val borderDp by animateDpAsState(if (isAppDropTarget) 2.dp else 0.dp, label = "DropTargetBorder")
     val color = MaterialTheme.colorScheme.primaryContainer
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val density = LocalDensity.current
 
-    val isAlphabetical = category.applicationSortMode == Category.ApplicationSortMode.ALPHABETICAL
     val isGrid = layoutMode == LayoutMode.GRID
+    var widgetSize by remember(category.id) { mutableStateOf(IntSize.Zero) }
+    var widgetPosition by remember(category.id) { mutableStateOf(Offset.Zero) }
 
-    Column(
-        modifier = modifier.border(borderDp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium),
-        verticalArrangement = Arrangement.spacedBy(0.dp)
+    Box(
+        modifier = modifier
+            .onGloballyPositioned {
+                widgetSize = it.size
+                widgetPosition = it.boundsInRoot().topLeft
+            }
     ) {
-        CategoryHeader(
-            category = category,
-            onEditClick = { onCategoryClick(category) },
-            onDeleteClick = onDeleteCategory,
-            onDragStart = onCategoryDragStart,
-            onDrag = onDrag,
-            onDragEnd = onDragEnd,
-            color = MaterialTheme.colorScheme.tertiaryContainer,
-            isGhost = draggingItem is DraggingItem.CategoryItem && draggingItem.category.id == category.id,
-            translucentBackground = translucentBackground
-        )
+        // Dashed widget drop-slot wireframe when this category widget is being dragged
+        if (isBeingDraggedAsCategory) {
+            Canvas(modifier = Modifier.matchParentSize()) {
+                drawRoundRect(
+                    color = primaryColor.copy(alpha = 0.08f),
+                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx())
+                )
+                drawRoundRect(
+                    color = primaryColor,
+                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                    style = Stroke(
+                        width = 2.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
+                    )
+                )
+            }
+        }
 
-        BoxWithConstraints(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(if (isGrid) 16.dp else 8.dp)
+                .alpha(if (isBeingDraggedAsCategory) 0.15f else 1f)
+                .border(borderDp, primaryColor, MaterialTheme.shapes.medium),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
-            val density = LocalDensity.current
-            val spacing = 16.dp
-            val minItemSize = 80.dp
-            val widthPx = with(density) { maxWidth.toPx() }
-            val spacingPx = with(density) { spacing.toPx() }
-            val minItemSizePx = with(density) { minItemSize.toPx() }
-            val numColumns = ((widthPx + spacingPx) / (minItemSizePx + spacingPx)).toInt().coerceAtLeast(1)
-            val itemWidthPx = ((widthPx - (spacingPx * (numColumns - 1))) / numColumns) - 0.5f
-            val itemWidth = with(density) { itemWidthPx.toDp() }
+            CategoryHeader(
+                category = category,
+                isAdmin = isAdmin,
+                isReorderEnabled = isReorderEnabled,
+                onEditClick = { onCategoryClick(category) },
+                onDeleteClick = onDeleteCategory,
+                onToggleSortMode = onToggleSortMode,
+                onResetLayoutClick = onResetLayoutClick,
+                onSaveAsDefaultClick = onSaveAsDefaultClick,
+                onDragStart = { cat, headerAbsPos, headerRelPos, _ ->
+                    val previewWidthDp = with(density) { widgetSize.width.toDp().coerceAtLeast(260.dp) }
+                    val widgetOffset = headerAbsPos - widgetPosition
+                    val previewComposable: @Composable () -> Unit = {
+                        CategoryWidgetDragPreview(
+                            category = cat,
+                            applications = applications,
+                            color = color,
+                            headerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                            translucentBackground = translucentBackground,
+                            modifier = Modifier.width(previewWidthDp)
+                        )
+                    }
+                    onCategoryDragStart(cat, headerAbsPos, widgetOffset, widgetSize, previewComposable)
+                },
+                onDrag = onDrag,
+                onDragEnd = onDragEnd,
+                onDragCancel = onDragCancel,
+                color = MaterialTheme.colorScheme.tertiaryContainer,
+                isGhost = isBeingDraggedAsCategory,
+                translucentBackground = translucentBackground
+            )
 
-            val displayItems = remember(applications, dropTargetInfo, draggingItem) {
-                val items = applications.map { CategoryDisplayItem.App(it) }.toMutableList<CategoryDisplayItem>()
-                if (dropTargetInfo != null && dropTargetInfo.categoryId == category.id) {
-                    val insertionIndex = dropTargetInfo.index.coerceIn(0, items.size)
-                    items.add(insertionIndex, CategoryDisplayItem.Placeholder(IntSize(100, 100)))
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(if (isGrid) 16.dp else 8.dp)
+            ) {
+                val spacing = 16.dp
+                val minItemSize = 80.dp
+                val widthPx = with(density) { maxWidth.toPx() }
+                val spacingPx = with(density) { spacing.toPx() }
+                val minItemSizePx = with(density) { minItemSize.toPx() }
+                val numColumns = ((widthPx + spacingPx) / (minItemSizePx + spacingPx)).toInt().coerceAtLeast(1)
+                val itemWidthPx = ((widthPx - (spacingPx * (numColumns - 1))) / numColumns) - 0.5f
+                val itemWidth = with(density) { itemWidthPx.toDp() }
+
+                // Guard placeholder strictly to App drags (never show app placeholder during category drag!)
+                val displayItems = remember(applications, dropTargetInfo, draggingItem) {
+                    val items = applications.map { CategoryDisplayItem.App(it) }.toMutableList<CategoryDisplayItem>()
+                    if (draggingItem is DraggingItem.App &&
+                        dropTargetInfo != null &&
+                        dropTargetInfo.categoryId == category.id
+                    ) {
+                        val insertionIndex = dropTargetInfo.index.coerceIn(0, items.size)
+                        items.add(insertionIndex, CategoryDisplayItem.Placeholder(IntSize(100, 100)))
+                    }
+                    items
                 }
-                items
-            }
 
-            val renderItems: @Composable () -> Unit = {
-                displayItems.forEach { item ->
-                    when (item) {
-                        is CategoryDisplayItem.Placeholder -> {
-                            key("placeholder") {
-                                Box(
-                                    modifier = if (isGrid) {
-                                        Modifier.width(itemWidth)
-                                    } else {
-                                        Modifier.fillMaxWidth().height(56.dp)
-                                    }
-                                )
-                            }
-                        }
-                        is CategoryDisplayItem.App -> {
-                            val application = item.application
-                            key(application.id) {
-                                val appKey = "app_${category.id}_${application.id}"
-                                var itemBounds by remember(application.id) { mutableStateOf(Offset.Zero) }
-                                var itemSize by remember(application.id) { mutableStateOf(IntSize.Zero) }
-                                val isDraggedItem = draggingItem?.key == appKey
-                                val isVisualDrag = isDraggedItem && draggingItem.isVisualDragStarted
-                                val alphaModifier = if (isVisualDrag) Modifier.alpha(0f) else Modifier
-                                val isMenuOpen = menuOpenAppId == appKey || (isDraggedItem && !isVisualDrag)
-
-                                Box(
-                                    modifier = (if (isGrid) Modifier.width(itemWidth) else Modifier.fillMaxWidth())
-                                        .then(alphaModifier)
-                                        .onGloballyPositioned {
-                                            if (!isVisualDrag) {
-                                                itemBounds = it.boundsInRoot().topLeft
-                                                itemSize = it.size
-                                                onAppBoundsChanged(appKey, it.boundsInRoot())
-                                                if (application.isLinked == true) {
-                                                    application.url?.let { url -> isolatedAuthManager.preWarm(url) }
-                                                }
+                if (displayItems.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.empty_category_drop_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    val renderItems: @Composable () -> Unit = {
+                        displayItems.forEach { item ->
+                            when (item) {
+                                is CategoryDisplayItem.Placeholder -> {
+                                    key("placeholder") {
+                                        Box(
+                                            modifier = if (isGrid) {
+                                                Modifier.width(itemWidth).height(88.dp)
+                                            } else {
+                                                Modifier.fillMaxWidth().height(56.dp)
+                                            }
+                                        ) {
+                                            Canvas(modifier = Modifier.matchParentSize()) {
+                                                drawRoundRect(
+                                                    color = primaryColor.copy(alpha = 0.12f),
+                                                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx())
+                                                )
+                                                drawRoundRect(
+                                                    color = primaryColor,
+                                                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                                                    style = Stroke(
+                                                        width = 1.5.dp.toPx(),
+                                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                                                    )
+                                                )
                                             }
                                         }
-                                        .onSecondaryClick(appKey) { position ->
-                                            onAppMenuOpen(appKey, position)
-                                        }
-                                        .pointerInput(application, category, isAlphabetical, isGrid) {
-                                            detectDragGesturesAfterLongPress(
-                                                onDragStart = { offset ->
-                                                    val previewModifier = if (isGrid) {
-                                                        Modifier.size(
-                                                            with(density) { itemSize.width.toDp() },
-                                                            with(density) { itemSize.height.toDp() }
-                                                        )
-                                                    } else {
-                                                        Modifier.width(with(density) { itemSize.width.toDp() })
+                                    }
+                                }
+                                is CategoryDisplayItem.App -> {
+                                    val application = item.application
+                                    key(application.id) {
+                                        val appKey = "app_${category.id}_${application.id}"
+                                        var itemBounds by remember(application.id) { mutableStateOf(Offset.Zero) }
+                                        var itemSize by remember(application.id) { mutableStateOf(IntSize.Zero) }
+                                        val isDraggedItem = draggingItem?.key == appKey
+                                        val isVisualDrag = isDraggedItem && draggingItem.isVisualDragStarted
+                                        val alphaModifier = if (isVisualDrag) Modifier.alpha(0f) else Modifier
+                                        val isMenuOpen = menuOpenAppId == appKey || (isDraggedItem && !isVisualDrag)
+
+                                        Box(
+                                            modifier = (if (isGrid) Modifier.width(itemWidth) else Modifier.fillMaxWidth())
+                                                .then(alphaModifier)
+                                                .onGloballyPositioned {
+                                                    if (!isVisualDrag) {
+                                                        itemBounds = it.boundsInRoot().topLeft
+                                                        itemSize = it.size
+                                                        onAppBoundsChanged(appKey, it.boundsInRoot())
+                                                        if (application.isLinked == true) {
+                                                            application.url?.let { url -> isolatedAuthManager.preWarm(url) }
+                                                        }
                                                     }
-                                                    val composable: @Composable () -> Unit = {
-                                                        ApplicationItem(
-                                                            application = application,
-                                                            layoutMode = layoutMode,
-                                                            color = color,
-                                                            translucentBackground = translucentBackground,
-                                                            modifier = previewModifier
-                                                        )
-                                                    }
-                                                    onAppDragStart(application, category, appKey, itemBounds + offset, offset, itemSize, composable)
-                                                },
-                                                onDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    onDrag(dragAmount)
-                                                },
-                                                onDragEnd = onDragEnd,
-                                                onDragCancel = onDragEnd
+                                                }
+                                                .onSecondaryClick(appKey) { position ->
+                                                    onAppMenuOpen(appKey, position)
+                                                }
+                                                .pointerInput(application, category, isGrid, isReorderEnabled) {
+                                                    detectDragGesturesAfterLongPress(
+                                                        onDragStart = { offset ->
+                                                            val previewModifier = if (isGrid) {
+                                                                Modifier.size(
+                                                                    with(density) { itemSize.width.toDp() },
+                                                                    with(density) { itemSize.height.toDp() }
+                                                                )
+                                                            } else {
+                                                                Modifier.width(with(density) { itemSize.width.toDp() })
+                                                            }
+                                                            val composable: @Composable () -> Unit = {
+                                                                ApplicationItem(
+                                                                    application = application,
+                                                                    layoutMode = layoutMode,
+                                                                    isAdmin = isAdmin,
+                                                                    color = color,
+                                                                    translucentBackground = translucentBackground,
+                                                                    modifier = previewModifier
+                                                                )
+                                                            }
+                                                            onAppDragStart(application, category, appKey, itemBounds + offset, offset, itemSize, composable)
+                                                        },
+                                                        onDrag = { change, dragAmount ->
+                                                            change.consume()
+                                                            onDrag(dragAmount)
+                                                        },
+                                                        onDragEnd = onDragEnd,
+                                                        onDragCancel = onDragCancel
+                                                    )
+                                                }
+                                        ) {
+                                            ApplicationItem(
+                                                application = application,
+                                                layoutMode = layoutMode,
+                                                isAdmin = isAdmin,
+                                                onClick = { onOpenAppUrl(application) },
+                                                onManageCategoriesClick = { onManageAppCategories(application) },
+                                                onEditClick = { onApplicationClick(application) },
+                                                onDeleteClick = { onDeleteApplication(application) },
+                                                modifier = if (isGrid) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+                                                color = color,
+                                                translucentBackground = translucentBackground,
+                                                isMenuOpen = isMenuOpen,
+                                                menuOffset = menuOpenOffset,
+                                                onDismissMenu = onMenuDismiss,
+                                                enabled = !isDraggedItem
                                             )
                                         }
-                                ) {
-                                    ApplicationItem(
-                                        application = application,
-                                        layoutMode = layoutMode,
-                                        onClick = { onOpenAppUrl(application) },
-                                        onEditClick = { onApplicationClick(application) },
-                                        onDeleteClick = { onDeleteApplication(application) },
-                                        modifier = if (isGrid) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
-                                        color = color,
-                                        translucentBackground = translucentBackground,
-                                        isMenuOpen = isMenuOpen,
-                                        menuOffset = menuOpenOffset,
-                                        onDismissMenu = onMenuDismiss,
-                                        enabled = !isDraggedItem
-                                    )
+                                    }
                                 }
                             }
                         }
                     }
+
+                    if (isGrid) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(spacing),
+                            verticalArrangement = Arrangement.spacedBy(spacing)
+                        ) {
+                            renderItems()
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            renderItems()
+                        }
+                    }
                 }
             }
+        }
+    }
+}
 
-            if (isGrid) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(spacing),
-                    verticalArrangement = Arrangement.spacedBy(spacing)
+@Composable
+private fun CategoryWidgetDragPreview(
+    category: Category,
+    applications: List<Application>,
+    color: Color,
+    headerColor: Color,
+    translucentBackground: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val previewApps = applications.take(6)
+    val remaining = applications.size - previewApps.size
+    Surface(
+        modifier = modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 6.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                color = if (translucentBackground) headerColor.copy(alpha = 0.85f) else headerColor,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    renderItems()
+                    Icon(
+                        Icons.Default.DragIndicator,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = category.name ?: "",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+            }
+            if (previewApps.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    renderItems()
+                    previewApps.forEach { app ->
+                        Surface(
+                            color = color,
+                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.width(80.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                ApplicationIcon(application = app, modifier = Modifier.size(28.dp))
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    text = app.name ?: "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                    if (remaining > 0) {
+                        Text(
+                            text = "+$remaining",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically)
+                        )
+                    }
                 }
             }
         }
@@ -875,10 +1199,12 @@ private fun CategoryColumn(
 private fun ApplicationItem(
     application: Application,
     layoutMode: LayoutMode,
+    isAdmin: Boolean,
     color: Color,
     translucentBackground: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit = {},
+    onManageCategoriesClick: () -> Unit = {},
     onEditClick: () -> Unit = {},
     onDeleteClick: () -> Unit = {},
     isGhost: Boolean = false,
@@ -891,7 +1217,6 @@ private fun ApplicationItem(
         val alpha by animateFloatAsState(targetValue = if (isGhost) 0f else 1f, label = "GhostAlpha")
         val cardColor = if (translucentBackground) color.copy(alpha = 0.5f) else color
 
-        // Use a Box as a precise anchor at the click position
         Box(
             modifier = Modifier
                 .offset { IntOffset(menuOffset.x.roundToInt(), menuOffset.y.roundToInt()) }
@@ -915,11 +1240,21 @@ private fun ApplicationItem(
                     )
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                EditDeleteMenuItems(
-                    onEditClick = onEditClick,
-                    onDeleteClick = onDeleteClick,
-                    onDismiss = onDismissMenu
+                DropdownMenuItem(
+                    text = { Text(stringResource(id = R.string.manage_categories)) },
+                    onClick = {
+                        onDismissMenu()
+                        onManageCategoriesClick()
+                    },
+                    leadingIcon = { Icon(Icons.Default.Folder, contentDescription = null) }
                 )
+                if (isAdmin) {
+                    EditDeleteMenuItems(
+                        onEditClick = onEditClick,
+                        onDeleteClick = onDeleteClick,
+                        onDismiss = onDismissMenu
+                    )
+                }
             }
         }
 
@@ -1039,11 +1374,17 @@ private fun ApplicationGridItemContent(application: Application) {
 @Composable
 fun CategoryHeader(
     category: Category,
+    isAdmin: Boolean,
+    isReorderEnabled: Boolean,
     onEditClick: () -> Unit,
     onDeleteClick: () -> Unit,
-    onDragStart: (Category, Offset, Offset, IntSize, @Composable () -> Unit) -> Unit,
+    onToggleSortMode: (Category.ApplicationSortMode) -> Unit,
+    onResetLayoutClick: () -> Unit,
+    onSaveAsDefaultClick: () -> Unit,
+    onDragStart: (Category, Offset, Offset, IntSize) -> Unit,
     onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit,
+    onDragCancel: () -> Unit,
     color: Color,
     isGhost: Boolean = false,
     translucentBackground: Boolean
@@ -1054,47 +1395,36 @@ fun CategoryHeader(
     var isExpanded by remember { mutableStateOf(false) }
     var headerSize by remember(category.id) { mutableStateOf(IntSize.Zero) }
     var headerPosition by remember(category.id) { mutableStateOf(Offset.Zero) }
-    val alpha by animateFloatAsState(targetValue = if (isGhost) 0f else 1f, label = "GhostAlpha")
     val surfaceColor = if (translucentBackground) color.copy(alpha = 0.5f) else color
+    val canModifyCategory = category.isPersonal == true || isAdmin
+    val isAlphabetical = category.applicationSortMode == Category.ApplicationSortMode.ALPHABETICAL
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { this.alpha = alpha }
             .onGloballyPositioned {
                 headerSize = it.size
                 headerPosition = it.boundsInRoot().topLeft
             }
-            .onSecondaryClick(Unit) { position ->
+            .onSecondaryClick(category.id) { position ->
                 menuPressPosition = position
                 menuOpenViaButton = false
                 menuExpanded = true
             }
-            .pointerInput(category) {
-                detectDragGesturesAfterLongPress(
-                    onDragStart = { offset ->
-                        val composable: @Composable () -> Unit = {
-                            CategoryHeader(
-                                category = category,
-                                onEditClick = {},
-                                onDeleteClick = {},
-                                onDragStart = { _, _, _, _, _ -> },
-                                onDrag = {},
-                                onDragEnd = {},
-                                color = color,
-                                isGhost = false,
-                                translucentBackground = translucentBackground
-                            )
-                        }
-                        onDragStart(category, headerPosition + offset, offset, headerSize, composable)
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        onDrag(dragAmount)
-                    },
-                    onDragEnd = onDragEnd,
-                    onDragCancel = onDragEnd
-                )
+            .pointerInput(category, isReorderEnabled) {
+                if (isReorderEnabled) {
+                    detectDragGesturesAfterLongPress(
+                        onDragStart = { offset ->
+                            onDragStart(category, headerPosition + offset, offset, headerSize)
+                        },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            onDrag(dragAmount)
+                        },
+                        onDragEnd = onDragEnd,
+                        onDragCancel = onDragCancel
+                    )
+                }
             },
         color = surfaceColor,
         shape = MaterialTheme.shapes.medium,
@@ -1105,6 +1435,14 @@ fun CategoryHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            if (isReorderEnabled) {
+                Icon(
+                    imageVector = Icons.Default.DragIndicator,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f),
+                    modifier = Modifier.size(20.dp).padding(end = 4.dp)
+                )
+            }
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -1115,11 +1453,32 @@ fun CategoryHeader(
                         onClick = { isExpanded = !isExpanded }
                     )
             ) {
-                Text(
-                    text = category.name ?: "",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = category.name ?: "",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (category.isPersonal == true) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text(
+                                text = stringResource(id = R.string.personal_category_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
                 if (!category.description.isNullOrBlank()) {
                     Text(
                         text = category.description,
@@ -1148,8 +1507,19 @@ fun CategoryHeader(
                         expanded = menuExpanded,
                         onDismiss = { menuExpanded = false },
                         offset = DpOffset(x = (-16).dp, y = 0.dp),
+                        isAlphabetical = isAlphabetical,
+                        canModifyCategory = canModifyCategory,
+                        isAdmin = isAdmin,
+                        onToggleSortMode = {
+                            onToggleSortMode(
+                                if (isAlphabetical) Category.ApplicationSortMode.CUSTOM
+                                else Category.ApplicationSortMode.ALPHABETICAL
+                            )
+                        },
                         onEditClick = onEditClick,
-                        onDeleteClick = onDeleteClick
+                        onDeleteClick = onDeleteClick,
+                        onResetLayoutClick = onResetLayoutClick,
+                        onSaveAsDefaultClick = onSaveAsDefaultClick
                     )
                 }
             }
@@ -1165,8 +1535,19 @@ fun CategoryHeader(
                     expanded = menuExpanded,
                     onDismiss = { menuExpanded = false },
                     offset = DpOffset(0.dp, 0.dp),
+                    isAlphabetical = isAlphabetical,
+                    canModifyCategory = canModifyCategory,
+                    isAdmin = isAdmin,
+                    onToggleSortMode = {
+                        onToggleSortMode(
+                            if (isAlphabetical) Category.ApplicationSortMode.CUSTOM
+                            else Category.ApplicationSortMode.ALPHABETICAL
+                        )
+                    },
                     onEditClick = onEditClick,
-                    onDeleteClick = onDeleteClick
+                    onDeleteClick = onDeleteClick,
+                    onResetLayoutClick = onResetLayoutClick,
+                    onSaveAsDefaultClick = onSaveAsDefaultClick
                 )
             }
         }
@@ -1178,8 +1559,14 @@ private fun CategoryDropdownMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     offset: DpOffset,
+    isAlphabetical: Boolean,
+    canModifyCategory: Boolean,
+    isAdmin: Boolean,
+    onToggleSortMode: () -> Unit,
     onEditClick: () -> Unit,
-    onDeleteClick: () -> Unit
+    onDeleteClick: () -> Unit,
+    onResetLayoutClick: () -> Unit,
+    onSaveAsDefaultClick: () -> Unit
 ) {
     DropdownMenu(
         expanded = expanded,
@@ -1187,12 +1574,136 @@ private fun CategoryDropdownMenu(
         shape = MaterialTheme.shapes.extraLarge,
         offset = offset
     ) {
-        EditDeleteMenuItems(
-            onEditClick = onEditClick,
-            onDeleteClick = onDeleteClick,
-            onDismiss = onDismiss
+        DropdownMenuItem(
+            text = {
+                Text(
+                    stringResource(
+                        id = if (isAlphabetical) R.string.switch_to_custom else R.string.switch_to_alphabetical
+                    )
+                )
+            },
+            onClick = {
+                onDismiss()
+                onToggleSortMode()
+            },
+            leadingIcon = { Icon(Icons.Default.SortByAlpha, contentDescription = null) }
         )
+        if (canModifyCategory) {
+            EditDeleteMenuItems(
+                onEditClick = onEditClick,
+                onDeleteClick = onDeleteClick,
+                onDismiss = onDismiss
+            )
+        }
+        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+        DropdownMenuItem(
+            text = { Text(stringResource(id = R.string.reset_layout)) },
+            onClick = {
+                onDismiss()
+                onResetLayoutClick()
+            },
+            leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) }
+        )
+        if (isAdmin) {
+            DropdownMenuItem(
+                text = { Text(stringResource(id = R.string.save_as_default_layout)) },
+                onClick = {
+                    onDismiss()
+                    onSaveAsDefaultClick()
+                },
+                leadingIcon = { Icon(Icons.Default.Save, contentDescription = null) }
+            )
+        }
     }
+}
+
+@Composable
+private fun ManageCategoriesAlertDialog(
+    app: Application,
+    availableCategories: List<Category>,
+    initialSelectedIds: List<Long>,
+    onDismiss: () -> Unit,
+    onSave: (List<Long>) -> Unit
+) {
+    var selectedIds by remember(app.id, initialSelectedIds) {
+        mutableStateOf(initialSelectedIds.toSet())
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(text = "${stringResource(id = R.string.manage_categories)} — ${app.name ?: ""}")
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = stringResource(id = R.string.manage_categories_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+                availableCategories.forEach { cat ->
+                    val catId = cat.id ?: return@forEach
+                    val checked = selectedIds.contains(catId)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selectedIds = if (checked) selectedIds - catId else selectedIds + catId
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { isChecked ->
+                                selectedIds = if (isChecked) selectedIds + catId else selectedIds - catId
+                            }
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = cat.name ?: "",
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (cat.isPersonal == true) {
+                            Text(
+                                text = stringResource(id = R.string.personal_category_badge),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+                if (selectedIds.isEmpty()) {
+                    Text(
+                        text = stringResource(id = R.string.select_at_least_one_category),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = selectedIds.isNotEmpty(),
+                onClick = { onSave(selectedIds.toList()) }
+            ) {
+                Text(stringResource(id = R.string.save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(id = R.string.cancel))
+            }
+        }
+    )
 }
 
 @Composable
