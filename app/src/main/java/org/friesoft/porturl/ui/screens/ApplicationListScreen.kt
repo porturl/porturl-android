@@ -14,8 +14,10 @@ import androidx.activity.compose.LocalActivity
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -31,6 +33,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -43,6 +47,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -65,6 +70,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
@@ -87,6 +93,7 @@ import org.friesoft.porturl.data.auth.IsolatedAuthManager
 import org.friesoft.porturl.data.model.LayoutMode
 import org.friesoft.porturl.ui.navigation.Navigator
 import org.friesoft.porturl.ui.navigation.Routes
+import org.friesoft.porturl.ui.theme.PortUrlThemeDefaults
 import org.friesoft.porturl.ui.utils.HapticEffect
 import org.friesoft.porturl.ui.utils.VibrationHelper
 import org.friesoft.porturl.viewmodels.*
@@ -862,9 +869,13 @@ private fun CategoryColumn(
         draggingItem is DraggingItem.CategoryItem && draggingItem.category.id == category.id
     val isAppDropTarget =
         draggingItem is DraggingItem.App && dropTargetInfo?.categoryId == category.id
-    val borderDp by animateDpAsState(if (isAppDropTarget) 2.dp else 0.dp, label = "DropTargetBorder")
-    val color = MaterialTheme.colorScheme.primaryContainer
+    val extendedColors = PortUrlThemeDefaults.extendedColors
+    val cardColor = extendedColors.cardContainer
+    val categorySurfaceColor = extendedColors.categoryContainer
     val primaryColor = MaterialTheme.colorScheme.primary
+    val borderColor = if (isAppDropTarget) primaryColor else MaterialTheme.colorScheme.outlineVariant
+    val borderWidth by animateDpAsState(if (isAppDropTarget) 2.dp else 1.dp, label = "DropTargetBorder")
+    val categoryShape = RoundedCornerShape(16.dp)
     val density = LocalDensity.current
 
     val isGrid = layoutMode == LayoutMode.GRID
@@ -883,11 +894,11 @@ private fun CategoryColumn(
             Canvas(modifier = Modifier.matchParentSize()) {
                 drawRoundRect(
                     color = primaryColor.copy(alpha = 0.08f),
-                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx())
+                    cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx())
                 )
                 drawRoundRect(
                     color = primaryColor,
-                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                    cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx()),
                     style = Stroke(
                         width = 2.dp.toPx(),
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 12f), 0f)
@@ -896,211 +907,220 @@ private fun CategoryColumn(
             }
         }
 
-        Column(
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(if (isBeingDraggedAsCategory) 0.15f else 1f)
-                .border(borderDp, primaryColor, MaterialTheme.shapes.medium),
-            verticalArrangement = Arrangement.spacedBy(0.dp)
+                .alpha(if (isBeingDraggedAsCategory) 0.15f else 1f),
+            shape = categoryShape,
+            color = categorySurfaceColor,
+            border = BorderStroke(borderWidth, borderColor)
         ) {
-            CategoryHeader(
-                category = category,
-                isAdmin = isAdmin,
-                isReorderEnabled = isReorderEnabled,
-                onEditClick = { onCategoryClick(category) },
-                onDeleteClick = onDeleteCategory,
-                onToggleSortMode = onToggleSortMode,
-                onResetLayoutClick = onResetLayoutClick,
-                onSaveAsDefaultClick = onSaveAsDefaultClick,
-                onDragStart = { cat, headerAbsPos, headerRelPos, _ ->
-                    val previewWidthDp = with(density) { widgetSize.width.toDp().coerceAtLeast(260.dp) }
-                    val widgetOffset = headerAbsPos - widgetPosition
-                    val previewComposable: @Composable () -> Unit = {
-                        CategoryWidgetDragPreview(
-                            category = cat,
-                            applications = applications,
-                            color = color,
-                            headerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                            translucentBackground = translucentBackground,
-                            modifier = Modifier.width(previewWidthDp)
-                        )
-                    }
-                    onCategoryDragStart(cat, headerAbsPos, widgetOffset, widgetSize, previewComposable)
-                },
-                onDrag = onDrag,
-                onDragEnd = onDragEnd,
-                onDragCancel = onDragCancel,
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                isGhost = isBeingDraggedAsCategory,
-                translucentBackground = translucentBackground
-            )
-
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(if (isGrid) 16.dp else 8.dp)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(0.dp)
             ) {
-                val spacing = 16.dp
-                val minItemSize = 80.dp
-                val widthPx = with(density) { maxWidth.toPx() }
-                val spacingPx = with(density) { spacing.toPx() }
-                val minItemSizePx = with(density) { minItemSize.toPx() }
-                val numColumns = ((widthPx + spacingPx) / (minItemSizePx + spacingPx)).toInt().coerceAtLeast(1)
-                val itemWidthPx = ((widthPx - (spacingPx * (numColumns - 1))) / numColumns) - 0.5f
-                val itemWidth = with(density) { itemWidthPx.toDp() }
+                CategoryHeader(
+                    category = category,
+                    isAdmin = isAdmin,
+                    isReorderEnabled = isReorderEnabled,
+                    onEditClick = { onCategoryClick(category) },
+                    onDeleteClick = onDeleteCategory,
+                    onToggleSortMode = onToggleSortMode,
+                    onResetLayoutClick = onResetLayoutClick,
+                    onSaveAsDefaultClick = onSaveAsDefaultClick,
+                    onDragStart = { cat, headerAbsPos, headerRelPos, _ ->
+                        val previewWidthDp = with(density) { widgetSize.width.toDp().coerceAtLeast(260.dp) }
+                        val widgetOffset = headerAbsPos - widgetPosition
+                        val previewComposable: @Composable () -> Unit = {
+                            CategoryWidgetDragPreview(
+                                category = cat,
+                                applications = applications,
+                                cardColor = cardColor,
+                                categoryColor = categorySurfaceColor,
+                                translucentBackground = translucentBackground,
+                                modifier = Modifier.width(previewWidthDp)
+                            )
+                        }
+                        onCategoryDragStart(cat, headerAbsPos, widgetOffset, widgetSize, previewComposable)
+                    },
+                    onDrag = onDrag,
+                    onDragEnd = onDragEnd,
+                    onDragCancel = onDragCancel,
+                    isGhost = isBeingDraggedAsCategory
+                )
 
-                // Guard placeholder strictly to App drags (never show app placeholder during category drag!)
-                val displayItems = remember(applications, dropTargetInfo, draggingItem) {
-                    val items = applications.map { CategoryDisplayItem.App(it) }.toMutableList<CategoryDisplayItem>()
-                    if (draggingItem is DraggingItem.App &&
-                        dropTargetInfo != null &&
-                        dropTargetInfo.categoryId == category.id
-                    ) {
-                        val insertionIndex = dropTargetInfo.index.coerceIn(0, items.size)
-                        items.add(insertionIndex, CategoryDisplayItem.Placeholder(IntSize(100, 100)))
-                    }
-                    items
-                }
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f)
+                )
 
-                if (displayItems.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 20.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(id = R.string.empty_category_drop_hint),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(if (isGrid) 14.dp else 10.dp)
+                ) {
+                    val spacing = 12.dp
+                    val minItemSize = 84.dp
+                    val widthPx = with(density) { maxWidth.toPx() }
+                    val spacingPx = with(density) { spacing.toPx() }
+                    val minItemSizePx = with(density) { minItemSize.toPx() }
+                    val numColumns = ((widthPx + spacingPx) / (minItemSizePx + spacingPx)).toInt().coerceAtLeast(1)
+                    val itemWidthPx = ((widthPx - (spacingPx * (numColumns - 1))) / numColumns) - 0.5f
+                    val itemWidth = with(density) { itemWidthPx.toDp() }
+
+                    // Guard placeholder strictly to App drags (never show app placeholder during category drag!)
+                    val displayItems = remember(applications, dropTargetInfo, draggingItem) {
+                        val items = applications.map { CategoryDisplayItem.App(it) }.toMutableList<CategoryDisplayItem>()
+                        if (draggingItem is DraggingItem.App &&
+                            dropTargetInfo != null &&
+                            dropTargetInfo.categoryId == category.id
+                        ) {
+                            val insertionIndex = dropTargetInfo.index.coerceIn(0, items.size)
+                            items.add(insertionIndex, CategoryDisplayItem.Placeholder(IntSize(100, 100)))
+                        }
+                        items
                     }
-                } else {
-                    val renderItems: @Composable () -> Unit = {
-                        displayItems.forEach { item ->
-                            when (item) {
-                                is CategoryDisplayItem.Placeholder -> {
-                                    key("placeholder") {
-                                        Box(
-                                            modifier = if (isGrid) {
-                                                Modifier.width(itemWidth).height(88.dp)
-                                            } else {
-                                                Modifier.fillMaxWidth().height(56.dp)
-                                            }
-                                        ) {
-                                            Canvas(modifier = Modifier.matchParentSize()) {
-                                                drawRoundRect(
-                                                    color = primaryColor.copy(alpha = 0.12f),
-                                                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx())
-                                                )
-                                                drawRoundRect(
-                                                    color = primaryColor,
-                                                    cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
-                                                    style = Stroke(
-                                                        width = 1.5.dp.toPx(),
-                                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+
+                    if (displayItems.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(id = R.string.empty_category_drop_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        val renderItems: @Composable () -> Unit = {
+                            displayItems.forEach { item ->
+                                when (item) {
+                                    is CategoryDisplayItem.Placeholder -> {
+                                        key("placeholder") {
+                                            Box(
+                                                modifier = if (isGrid) {
+                                                    Modifier.width(itemWidth).height(96.dp)
+                                                } else {
+                                                    Modifier.fillMaxWidth().height(56.dp)
+                                                }
+                                            ) {
+                                                Canvas(modifier = Modifier.matchParentSize()) {
+                                                    drawRoundRect(
+                                                        color = primaryColor.copy(alpha = 0.12f),
+                                                        cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx())
                                                     )
-                                                )
+                                                    drawRoundRect(
+                                                        color = primaryColor,
+                                                        cornerRadius = CornerRadius(12.dp.toPx(), 12.dp.toPx()),
+                                                        style = Stroke(
+                                                            width = 1.5.dp.toPx(),
+                                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                                                        )
+                                                    )
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                is CategoryDisplayItem.App -> {
-                                    val application = item.application
-                                    key(application.id) {
-                                        val appKey = "app_${category.id}_${application.id}"
-                                        var itemBounds by remember(application.id) { mutableStateOf(Offset.Zero) }
-                                        var itemSize by remember(application.id) { mutableStateOf(IntSize.Zero) }
-                                        val isDraggedItem = draggingItem?.key == appKey
-                                        val isVisualDrag = isDraggedItem && draggingItem.isVisualDragStarted
-                                        val alphaModifier = if (isVisualDrag) Modifier.alpha(0f) else Modifier
-                                        val isMenuOpen = menuOpenAppId == appKey || (isDraggedItem && !isVisualDrag)
+                                    is CategoryDisplayItem.App -> {
+                                        val application = item.application
+                                        key(application.id) {
+                                            val appKey = "app_${category.id}_${application.id}"
+                                            var itemBounds by remember(application.id) { mutableStateOf(Offset.Zero) }
+                                            var itemSize by remember(application.id) { mutableStateOf(IntSize.Zero) }
+                                            val isDraggedItem = draggingItem?.key == appKey
+                                            val isVisualDrag = isDraggedItem && draggingItem.isVisualDragStarted
+                                            val alphaModifier = if (isVisualDrag) Modifier.alpha(0f) else Modifier
+                                            val isMenuOpen = menuOpenAppId == appKey || (isDraggedItem && !isVisualDrag)
 
-                                        Box(
-                                            modifier = (if (isGrid) Modifier.width(itemWidth) else Modifier.fillMaxWidth())
-                                                .then(alphaModifier)
-                                                .onGloballyPositioned {
-                                                    if (!isVisualDrag) {
-                                                        itemBounds = it.boundsInRoot().topLeft
-                                                        itemSize = it.size
-                                                        onAppBoundsChanged(appKey, it.boundsInRoot())
-                                                        if (application.isLinked == true) {
-                                                            application.url?.let { url -> isolatedAuthManager.preWarm(url) }
+                                            Box(
+                                                modifier = (if (isGrid) Modifier.width(itemWidth) else Modifier.fillMaxWidth())
+                                                    .then(alphaModifier)
+                                                    .onGloballyPositioned {
+                                                        if (!isVisualDrag) {
+                                                            itemBounds = it.boundsInRoot().topLeft
+                                                            itemSize = it.size
+                                                            onAppBoundsChanged(appKey, it.boundsInRoot())
+                                                            if (application.isLinked == true) {
+                                                                application.url?.let { url -> isolatedAuthManager.preWarm(url) }
+                                                            }
                                                         }
                                                     }
-                                                }
-                                                .onSecondaryClick(appKey) { position ->
-                                                    onAppMenuOpen(appKey, position)
-                                                }
-                                                .pointerInput(application, category, isGrid, isReorderEnabled) {
-                                                    detectDragGesturesAfterLongPress(
-                                                        onDragStart = { offset ->
-                                                            val previewModifier = if (isGrid) {
-                                                                Modifier.size(
-                                                                    with(density) { itemSize.width.toDp() },
-                                                                    with(density) { itemSize.height.toDp() }
-                                                                )
-                                                            } else {
-                                                                Modifier.width(with(density) { itemSize.width.toDp() })
-                                                            }
-                                                            val composable: @Composable () -> Unit = {
-                                                                ApplicationItem(
-                                                                    application = application,
-                                                                    layoutMode = layoutMode,
-                                                                    isAdmin = isAdmin,
-                                                                    color = color,
-                                                                    translucentBackground = translucentBackground,
-                                                                    modifier = previewModifier
-                                                                )
-                                                            }
-                                                            onAppDragStart(application, category, appKey, itemBounds + offset, offset, itemSize, composable)
-                                                        },
-                                                        onDrag = { change, dragAmount ->
-                                                            change.consume()
-                                                            onDrag(dragAmount)
-                                                        },
-                                                        onDragEnd = onDragEnd,
-                                                        onDragCancel = onDragCancel
-                                                    )
-                                                }
-                                        ) {
-                                            ApplicationItem(
-                                                application = application,
-                                                layoutMode = layoutMode,
-                                                isAdmin = isAdmin,
-                                                onClick = { onOpenAppUrl(application) },
-                                                onManageCategoriesClick = { onManageAppCategories(application) },
-                                                onEditClick = { onApplicationClick(application) },
-                                                onDeleteClick = { onDeleteApplication(application) },
-                                                modifier = if (isGrid) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
-                                                color = color,
-                                                translucentBackground = translucentBackground,
-                                                isMenuOpen = isMenuOpen,
-                                                menuOffset = menuOpenOffset,
-                                                onDismissMenu = onMenuDismiss,
-                                                enabled = !isDraggedItem
-                                            )
+                                                    .onSecondaryClick(appKey) { position ->
+                                                        onAppMenuOpen(appKey, position)
+                                                    }
+                                                    .pointerInput(application, category, isGrid, isReorderEnabled) {
+                                                        detectDragGesturesAfterLongPress(
+                                                            onDragStart = { offset ->
+                                                                val previewModifier = if (isGrid) {
+                                                                    Modifier.size(
+                                                                        with(density) { itemSize.width.toDp() },
+                                                                        with(density) { itemSize.height.toDp() }
+                                                                    )
+                                                                } else {
+                                                                    Modifier.width(with(density) { itemSize.width.toDp() })
+                                                                }
+                                                                val composable: @Composable () -> Unit = {
+                                                                    ApplicationItem(
+                                                                        application = application,
+                                                                        layoutMode = layoutMode,
+                                                                        isAdmin = isAdmin,
+                                                                        color = cardColor,
+                                                                        translucentBackground = translucentBackground,
+                                                                        modifier = previewModifier
+                                                                    )
+                                                                }
+                                                                onAppDragStart(application, category, appKey, itemBounds + offset, offset, itemSize, composable)
+                                                            },
+                                                            onDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                onDrag(dragAmount)
+                                                            },
+                                                            onDragEnd = onDragEnd,
+                                                            onDragCancel = onDragCancel
+                                                        )
+                                                    }
+                                            ) {
+                                                ApplicationItem(
+                                                    application = application,
+                                                    layoutMode = layoutMode,
+                                                    isAdmin = isAdmin,
+                                                    onClick = { onOpenAppUrl(application) },
+                                                    onManageCategoriesClick = { onManageAppCategories(application) },
+                                                    onEditClick = { onApplicationClick(application) },
+                                                    onDeleteClick = { onDeleteApplication(application) },
+                                                    modifier = if (isGrid) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+                                                    color = cardColor,
+                                                    translucentBackground = translucentBackground,
+                                                    isMenuOpen = isMenuOpen,
+                                                    menuOffset = menuOpenOffset,
+                                                    onDismissMenu = onMenuDismiss,
+                                                    enabled = !isDraggedItem
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if (isGrid) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(spacing),
-                            verticalArrangement = Arrangement.spacedBy(spacing)
-                        ) {
-                            renderItems()
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            renderItems()
+                        if (isGrid) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(spacing),
+                                verticalArrangement = Arrangement.spacedBy(spacing)
+                            ) {
+                                renderItems()
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                renderItems()
+                            }
                         }
                     }
                 }
@@ -1113,45 +1133,49 @@ private fun CategoryColumn(
 private fun CategoryWidgetDragPreview(
     category: Category,
     applications: List<Application>,
-    color: Color,
-    headerColor: Color,
+    cardColor: Color,
+    categoryColor: Color,
     translucentBackground: Boolean,
     modifier: Modifier = Modifier
 ) {
     val previewApps = applications.take(6)
     val remaining = applications.size - previewApps.size
     Surface(
-        modifier = modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 6.dp
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = categoryColor,
+        border = BorderStroke(2.dp, MaterialTheme.colorScheme.primary),
+        shadowElevation = 10.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            Surface(
-                color = if (translucentBackground) headerColor.copy(alpha = 0.85f) else headerColor,
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.primaryContainer)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Default.DragIndicator,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = category.name ?: "",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                Icon(
+                    Icons.Default.DragIndicator,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = category.name ?: "",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
             }
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f)
+            )
             if (previewApps.isNotEmpty()) {
                 FlowRow(
                     modifier = Modifier
@@ -1162,19 +1186,24 @@ private fun CategoryWidgetDragPreview(
                 ) {
                     previewApps.forEach { app ->
                         Surface(
-                            color = color,
-                            shape = MaterialTheme.shapes.small,
+                            color = if (translucentBackground) Color.Transparent else cardColor,
+                            shape = RoundedCornerShape(12.dp),
+                            border = if (translucentBackground) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.width(80.dp)
                         ) {
                             Column(
-                                modifier = Modifier.padding(6.dp),
+                                modifier = Modifier.padding(8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                ApplicationIcon(application = app, modifier = Modifier.size(28.dp))
+                                ApplicationIcon(
+                                    application = app,
+                                    iconSize = 28.dp
+                                )
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = app.name ?: "",
                                     style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1215,7 +1244,6 @@ private fun ApplicationItem(
 ) {
     Box(modifier = modifier) {
         val alpha by animateFloatAsState(targetValue = if (isGhost) 0f else 1f, label = "GhostAlpha")
-        val cardColor = if (translucentBackground) color.copy(alpha = 0.5f) else color
 
         Box(
             modifier = Modifier
@@ -1225,7 +1253,7 @@ private fun ApplicationItem(
             DropdownMenu(
                 expanded = isMenuOpen,
                 onDismissRequest = onDismissMenu,
-                shape = MaterialTheme.shapes.extraLarge,
+                shape = RoundedCornerShape(14.dp),
                 offset = DpOffset(0.dp, 0.dp)
             ) {
                 Column(
@@ -1236,6 +1264,7 @@ private fun ApplicationItem(
                     Text(
                         text = application.name ?: "",
                         style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -1264,16 +1293,41 @@ private fun ApplicationItem(
             Modifier.fillMaxWidth()
         }
 
-        ElevatedCard(
-            onClick = onClick,
-            enabled = enabled && !isGhost,
-            modifier = cardModifier.graphicsLayer { this.alpha = alpha },
-            colors = CardDefaults.cardColors(containerColor = cardColor)
-        ) {
-            if (layoutMode == LayoutMode.GRID) {
-                ApplicationGridItemContent(application)
-            } else {
-                ApplicationListItemContent(application)
+        if (translucentBackground) {
+            Surface(
+                onClick = onClick,
+                enabled = enabled && !isGhost,
+                shape = RoundedCornerShape(12.dp),
+                color = Color.Transparent,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                modifier = cardModifier.graphicsLayer { this.alpha = alpha }
+            ) {
+                if (layoutMode == LayoutMode.GRID) {
+                    ApplicationGridItemContent(application, borderless = true)
+                } else {
+                    ApplicationListItemContent(application)
+                }
+            }
+        } else {
+            OutlinedCard(
+                onClick = onClick,
+                enabled = enabled && !isGhost,
+                shape = RoundedCornerShape(12.dp),
+                modifier = cardModifier.graphicsLayer { this.alpha = alpha },
+                colors = CardDefaults.outlinedCardColors(
+                    containerColor = color,
+                    contentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.85f)
+                )
+            ) {
+                if (layoutMode == LayoutMode.GRID) {
+                    ApplicationGridItemContent(application, borderless = false)
+                } else {
+                    ApplicationListItemContent(application)
+                }
             }
         }
     }
@@ -1282,6 +1336,7 @@ private fun ApplicationItem(
 @Composable
 private fun ApplicationIcon(
     application: Application,
+    iconSize: androidx.compose.ui.unit.Dp,
     modifier: Modifier = Modifier
 ) {
     AsyncImage(
@@ -1292,7 +1347,7 @@ private fun ApplicationIcon(
         placeholder = rememberVectorPainter(Icons.Default.Image),
         error = rememberVectorPainter(Icons.Default.BrokenImage),
         contentDescription = stringResource(id = R.string.application_icon_description, application.name ?: ""),
-        modifier = modifier
+        modifier = modifier.size(iconSize)
     )
 }
 
@@ -1301,18 +1356,22 @@ private fun ApplicationListItemContent(application: Application) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ApplicationIcon(application = application, modifier = Modifier.size(32.dp))
+        ApplicationIcon(
+            application = application,
+            iconSize = 32.dp
+        )
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = application.name ?: "",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.onPrimaryContainer
+                color = MaterialTheme.colorScheme.onSurface
             )
             if (!application.url.isNullOrBlank()) {
                 Text(
@@ -1320,7 +1379,7 @@ private fun ApplicationListItemContent(application: Application) {
                     style = MaterialTheme.typography.bodySmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -1330,43 +1389,60 @@ private fun ApplicationListItemContent(application: Application) {
                 imageVector = Icons.Default.Shield,
                 contentDescription = stringResource(id = R.string.app_list_linked_badge_description),
                 tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(24.dp).padding(end = 4.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
     }
 }
 
 @Composable
-private fun ApplicationGridItemContent(application: Application) {
+private fun ApplicationGridItemContent(application: Application, borderless: Boolean) {
+    val badgeBg = if (borderless) {
+        PortUrlThemeDefaults.extendedColors.categoryContainer
+    } else {
+        PortUrlThemeDefaults.extendedColors.cardContainer
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(8.dp),
+            .padding(horizontal = 8.dp, vertical = if (borderless) 10.dp else 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box {
-            ApplicationIcon(application = application, modifier = Modifier.size(40.dp))
+            ApplicationIcon(
+                application = application,
+                iconSize = if (borderless) 44.dp else 40.dp
+            )
             if (application.isLinked == true) {
-                Icon(
-                    imageVector = Icons.Default.Shield,
-                    contentDescription = stringResource(id = R.string.app_list_linked_badge_description),
-                    tint = MaterialTheme.colorScheme.primary,
+                Box(
                     modifier = Modifier
-                        .size(18.dp)
                         .align(Alignment.BottomEnd)
                         .offset(x = 4.dp, y = 4.dp)
-                )
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(badgeBg)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = stringResource(id = R.string.app_list_linked_badge_description),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
         Text(
             text = application.name ?: "",
-            style = MaterialTheme.typography.titleSmall,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
-            maxLines = 3,
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            color = MaterialTheme.colorScheme.onPrimaryContainer
+            color = MaterialTheme.colorScheme.onSurface
         )
     }
 }
@@ -1385,9 +1461,7 @@ fun CategoryHeader(
     onDrag: (Offset) -> Unit,
     onDragEnd: () -> Unit,
     onDragCancel: () -> Unit,
-    color: Color,
-    isGhost: Boolean = false,
-    translucentBackground: Boolean
+    isGhost: Boolean = false
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     var menuOpenViaButton by remember { mutableStateOf(false) }
@@ -1395,13 +1469,15 @@ fun CategoryHeader(
     var isExpanded by remember { mutableStateOf(false) }
     var headerSize by remember(category.id) { mutableStateOf(IntSize.Zero) }
     var headerPosition by remember(category.id) { mutableStateOf(Offset.Zero) }
-    val surfaceColor = if (translucentBackground) color.copy(alpha = 0.5f) else color
     val canModifyCategory = category.isPersonal == true || isAdmin
     val isAlphabetical = category.applicationSortMode == Category.ApplicationSortMode.ALPHABETICAL
+    val headerBg = MaterialTheme.colorScheme.primaryContainer
+    val headerContent = MaterialTheme.colorScheme.onPrimaryContainer
 
-    Surface(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
+            .background(headerBg)
             .onGloballyPositioned {
                 headerSize = it.size
                 headerPosition = it.boundsInRoot().topLeft
@@ -1425,13 +1501,10 @@ fun CategoryHeader(
                         onDragCancel = onDragCancel
                     )
                 }
-            },
-        color = surfaceColor,
-        shape = MaterialTheme.shapes.medium,
-        tonalElevation = 2.dp
+            }
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -1439,7 +1512,7 @@ fun CategoryHeader(
                 Icon(
                     imageVector = Icons.Default.DragIndicator,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.6f),
+                    tint = headerContent.copy(alpha = 0.72f),
                     modifier = Modifier.size(20.dp).padding(end = 4.dp)
                 )
             }
@@ -1459,21 +1532,24 @@ fun CategoryHeader(
                 ) {
                     Text(
                         text = category.name ?: "",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = headerContent,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
                     if (category.isPersonal == true) {
                         Surface(
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            shape = MaterialTheme.shapes.small
+                            color = headerContent.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, headerContent.copy(alpha = 0.22f))
                         ) {
                             Text(
                                 text = stringResource(id = R.string.personal_category_badge),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                fontWeight = FontWeight.SemiBold,
+                                color = headerContent,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -1482,14 +1558,14 @@ fun CategoryHeader(
                 if (!category.description.isNullOrBlank()) {
                     Text(
                         text = category.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = headerContent.copy(alpha = 0.78f),
                         maxLines = if (isExpanded) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(4.dp))
             Box {
                 IconButton(onClick = {
                     menuOpenViaButton = true
@@ -1498,7 +1574,7 @@ fun CategoryHeader(
                     Icon(
                         Icons.Default.MoreVert,
                         contentDescription = stringResource(id = R.string.edit_mode_description),
-                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        tint = headerContent
                     )
                 }
 

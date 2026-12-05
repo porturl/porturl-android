@@ -27,11 +27,21 @@
     <string name="settings_language_label">Sprache</string>
     <string name="settings_language_dialog_title">Sprache auswählen</string>
     <string name="theme_mode_system">System</string>
+    <string name="theme_mode_system_resolved">System (%s)</string>
     <string name="theme_mode_light">Hell</string>
     <string name="theme_mode_dark">Dunkel</string>
-    <string name="color_source_system">System</string>
+    <string name="color_source_system">System (Dynamisch)</string>
+    <string name="color_source_system_subtitle">Passt sich den Farben des Hintergrundbilds an</string>
     <string name="color_source_predefined">Vordefiniert</string>
-    <string name="color_source_custom">Benutzerdefiniert</string>
+    <string name="color_source_custom">Eigene Akzentfarbe</string>
+    <string name="settings_color_accent">Akzentfarbe</string>
+    <string name="settings_color_pick_custom">Farbe wählen</string>
+    <string name="palette_default">Indigo</string>
+    <string name="palette_ocean">Ozean</string>
+    <string name="palette_forest">Wald</string>
+    <string name="palette_sunset">Sonnenuntergang</string>
+    <string name="palette_rose">Rosé</string>
+    <string name="palette_monochrome">Monochrom</string>
 
     <!-- Languages -->
     <string name="language_system_default">Systemstandard</string>
@@ -91,6 +101,7 @@
     <string name="app_detail_category_selected">Ausgewählt</string>
     <string name="app_detail_icon_description">Anwendungssymbol</string>
     <string name="settings_translucent_background_label">Durchscheinender Anwendungshintergrund</string>
+    <string name="settings_translucent_background_hint">Entfernt Kartenrahmen und Symbolboxen für eine schlichtere Symbolansicht.</string>
     <string name="settings_telemetry_title">Telemetrie</string>
     <string name="settings_telemetry_label">Nutzungsdaten und Fehlerberichte aktivieren</string>
     <string name="settings_telemetry_status_label">Status: </string>

@@ -3,12 +3,16 @@ package org.friesoft.porturl.ui.screens
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,20 +27,18 @@ import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Colorize
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenu
-import androidx.compose.material3.ExposedDropdownMenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,10 +62,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -81,7 +85,9 @@ import org.friesoft.porturl.data.model.UserPreferences
 import org.friesoft.porturl.data.repository.TelemetryInfo
 import org.friesoft.porturl.ui.components.PortUrlTopAppBar
 import org.friesoft.porturl.ui.navigation.Navigator
-import org.friesoft.porturl.ui.theme.predefinedThemes
+import org.friesoft.porturl.ui.theme.PortUrlThemeDefaults
+import org.friesoft.porturl.ui.theme.predefinedThemeList
+import org.friesoft.porturl.ui.theme.quickCustomSwatches
 import org.friesoft.porturl.viewmodels.SettingsViewModel
 import org.friesoft.porturl.viewmodels.ValidationState
 import kotlin.system.exitProcess
@@ -342,6 +348,12 @@ fun SettingsScreen(
 private fun SettingsSection(content: @Composable () -> Unit) {
     OutlinedCard(
         modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
             content()
@@ -366,6 +378,13 @@ private fun ThemeSettings(
     translucentBackground: Boolean,
     onTranslucentBackgroundChange: (Boolean) -> Unit
 ) {
+    val systemDark = isSystemInDarkTheme()
+    val resolvedSystemLabel = if (systemDark) {
+        stringResource(id = R.string.theme_mode_dark)
+    } else {
+        stringResource(id = R.string.theme_mode_light)
+    }
+
     Column {
         SectionTitle(stringResource(id = R.string.settings_appearance_title))
         ThemeMode.entries.forEach { themeMode ->
@@ -373,8 +392,9 @@ private fun ThemeSettings(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable { onThemeModeSelected(themeMode) }
-                    .padding(vertical = 8.dp)
+                    .padding(vertical = 6.dp)
             ) {
                 RadioButton(
                     selected = selectedThemeMode == themeMode,
@@ -382,7 +402,10 @@ private fun ThemeSettings(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 val themeName = when (themeMode) {
-                    ThemeMode.SYSTEM -> stringResource(id = R.string.theme_mode_system)
+                    ThemeMode.SYSTEM -> stringResource(
+                        id = R.string.theme_mode_system_resolved,
+                        resolvedSystemLabel
+                    )
                     ThemeMode.LIGHT -> stringResource(id = R.string.theme_mode_light)
                     ThemeMode.DARK -> stringResource(id = R.string.theme_mode_dark)
                 }
@@ -394,13 +417,20 @@ private fun ThemeSettings(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
                 .clickable { onTranslucentBackgroundChange(!translucentBackground) }
                 .padding(vertical = 8.dp)
         ) {
-            Text(
-                text = stringResource(id = R.string.settings_translucent_background_label),
-                modifier = Modifier.weight(1f)
-            )
+            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    text = stringResource(id = R.string.settings_translucent_background_label)
+                )
+                Text(
+                    text = stringResource(id = R.string.settings_translucent_background_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
             Switch(
                 checked = translucentBackground,
                 onCheckedChange = onTranslucentBackgroundChange
@@ -409,7 +439,18 @@ private fun ThemeSettings(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun paletteDisplayName(paletteId: String): String = when (paletteId) {
+    "Default" -> stringResource(id = R.string.palette_default)
+    "Ocean" -> stringResource(id = R.string.palette_ocean)
+    "Forest" -> stringResource(id = R.string.palette_forest)
+    "Sunset" -> stringResource(id = R.string.palette_sunset)
+    "Rose" -> stringResource(id = R.string.palette_rose)
+    "Monochrome" -> stringResource(id = R.string.palette_monochrome)
+    else -> paletteId
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ColorSettings(
     userPreferences: UserPreferences,
@@ -418,33 +459,23 @@ private fun ColorSettings(
     onCustomColorsSelected: (CustomColors) -> Unit
 ) {
     var showDialog by remember { mutableStateOf(false) }
-    var colorToEdit by remember { mutableStateOf<String?>(null) }
     val primaryColor = MaterialTheme.colorScheme.primary
-    val secondaryColor = MaterialTheme.colorScheme.secondary
-    val tertiaryColor = MaterialTheme.colorScheme.tertiary
+    val isDark = PortUrlThemeDefaults.extendedColors.isDark
+    val activeCustomColor = userPreferences.customColors?.let { Color(it.primary) } ?: primaryColor
 
-    if (showDialog && colorToEdit != null) {
-        val initialColor = when (colorToEdit) {
-            "primary" -> userPreferences.customColors?.let { Color(it.primary) } ?: primaryColor
-            "secondary" -> userPreferences.customColors?.let { Color(it.secondary) } ?: secondaryColor
-            else -> userPreferences.customColors?.let { Color(it.tertiary) } ?: tertiaryColor
-        }
+    fun saveCustomSeed(color: Color) {
+        val argb = color.toArgb()
+        onCustomColorsSelected(
+            CustomColors(primary = argb, secondary = argb, tertiary = argb)
+        )
+    }
+
+    if (showDialog) {
         ColorPickerDialog(
-            initialColor = initialColor,
+            initialColor = activeCustomColor,
             onDismiss = { showDialog = false },
             onColorSelected = { newColor ->
-                val newCustomColors = (userPreferences.customColors ?: CustomColors(
-                    primary = primaryColor.toArgb(),
-                    secondary = secondaryColor.toArgb(),
-                    tertiary = tertiaryColor.toArgb()
-                )).let {
-                    when (colorToEdit) {
-                        "primary" -> it.copy(primary = newColor.toArgb())
-                        "secondary" -> it.copy(secondary = newColor.toArgb())
-                        else -> it.copy(tertiary = newColor.toArgb())
-                    }
-                }
-                onCustomColorsSelected(newCustomColors)
+                saveCustomSeed(newColor)
                 showDialog = false
             }
         )
@@ -453,120 +484,179 @@ private fun ColorSettings(
     Column {
         SectionTitle(stringResource(id = R.string.settings_color_title))
         ColorSource.entries.forEach { colorSource ->
+            val onSelectSource = {
+                if (colorSource == ColorSource.CUSTOM && userPreferences.customColors == null) {
+                    saveCustomSeed(primaryColor)
+                }
+                onColorSourceSelected(colorSource)
+            }
+
             Column {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable {
-                            if (colorSource == ColorSource.CUSTOM && userPreferences.customColors == null) {
-                                onCustomColorsSelected(
-                                    CustomColors(
-                                        primary = primaryColor.toArgb(),
-                                        secondary = secondaryColor.toArgb(),
-                                        tertiary = tertiaryColor.toArgb()
-                                    )
-                                )
-                            }
-                            onColorSourceSelected(colorSource)
-                        }
-                        .padding(vertical = 8.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onSelectSource)
+                        .padding(vertical = 6.dp)
                 ) {
                     RadioButton(
                         selected = userPreferences.colorSource == colorSource,
-                        onClick = {
-                            if (colorSource == ColorSource.CUSTOM && userPreferences.customColors == null) {
-                                onCustomColorsSelected(
-                                    CustomColors(
-                                        primary = primaryColor.toArgb(),
-                                        secondary = secondaryColor.toArgb(),
-                                        tertiary = tertiaryColor.toArgb()
-                                    )
-                                )
-                            }
-                            onColorSourceSelected(colorSource)
-                        }
+                        onClick = onSelectSource
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    val colorSourceName = when (colorSource) {
-                        ColorSource.SYSTEM -> stringResource(id = R.string.color_source_system)
-                        ColorSource.PREDEFINED -> stringResource(id = R.string.color_source_predefined)
-                        ColorSource.CUSTOM -> stringResource(id = R.string.color_source_custom)
+                    Column {
+                        val colorSourceName = when (colorSource) {
+                            ColorSource.SYSTEM -> stringResource(id = R.string.color_source_system)
+                            ColorSource.PREDEFINED -> stringResource(id = R.string.color_source_predefined)
+                            ColorSource.CUSTOM -> stringResource(id = R.string.color_source_custom)
+                        }
+                        Text(text = colorSourceName)
+                        if (colorSource == ColorSource.SYSTEM) {
+                            Text(
+                                text = stringResource(id = R.string.color_source_system_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                    Text(text = colorSourceName)
                 }
 
                 if (userPreferences.colorSource == colorSource) {
                     when (colorSource) {
                         ColorSource.PREDEFINED -> {
-                            var expanded by remember { mutableStateOf(false) }
                             val currentThemeName =
-                                userPreferences.predefinedColorName ?: predefinedThemes.keys.first()
+                                userPreferences.predefinedColorName ?: predefinedThemeList.first().id
 
-                            ExposedDropdownMenuBox(
-                                expanded = expanded,
-                                onExpandedChange = { expanded = !expanded },
-                                modifier = Modifier.padding(start = 48.dp, bottom = 8.dp)
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 44.dp, top = 4.dp, bottom = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                OutlinedTextField(
-                                    value = currentThemeName,
-                                    onValueChange = {},
-                                    readOnly = true,
-                                    trailingIcon = {
-                                        ExposedDropdownMenuDefaults.TrailingIcon(
-                                            expanded = expanded
-                                        )
-                                    },
-                                    modifier = Modifier.menuAnchor(
-                                        type = ExposedDropdownMenuAnchorType.PrimaryNotEditable
-                                    )
-                                )
-                                ExposedDropdownMenu(
-                                    expanded = expanded,
-                                    onDismissRequest = { expanded = false }
-                                ) {
-                                    predefinedThemes.keys.forEach { themeName ->
-                                        DropdownMenuItem(
-                                            text = { Text(themeName) },
-                                            onClick = {
-                                                onPredefinedColorSelected(themeName)
-                                                expanded = false
+                                predefinedThemeList.forEach { palette ->
+                                    val preview = if (isDark) palette.dark else palette.light
+                                    val selected = currentThemeName == palette.id
+                                    Surface(
+                                        onClick = { onPredefinedColorSelected(palette.id) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            PortUrlThemeDefaults.extendedColors.cardContainer
+                                        },
+                                        border = BorderStroke(
+                                            width = if (selected) 2.dp else 1.dp,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant
                                             }
                                         )
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(preview.primary)
+                                                    .border(1.5.dp, preview.surface, CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (selected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = preview.onPrimary,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = paletteDisplayName(palette.id),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
 
                         ColorSource.CUSTOM -> {
-                            val customColors = userPreferences.customColors
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 48.dp, bottom = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(start = 44.dp, top = 4.dp, bottom = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                ColorPickerButton(
-                                    stringResource(id = R.string.settings_color_primary),
-                                    customColors?.primary,
-                                    fallbackColor = primaryColor
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    itemVerticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    colorToEdit = "primary"; showDialog = true
-                                }
-                                ColorPickerButton(
-                                    stringResource(id = R.string.settings_color_secondary),
-                                    customColors?.secondary,
-                                    fallbackColor = secondaryColor
-                                ) {
-                                    colorToEdit = "secondary"; showDialog = true
-                                }
-                                ColorPickerButton(
-                                    stringResource(id = R.string.settings_color_tertiary),
-                                    customColors?.tertiary,
-                                    fallbackColor = tertiaryColor
-                                ) {
-                                    colorToEdit = "tertiary"; showDialog = true
+                                    quickCustomSwatches.forEach { swatch ->
+                                        val isSelected = activeCustomColor.toArgb() == swatch.toArgb()
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(swatch)
+                                                .border(
+                                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                                    color = if (isSelected) {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    } else {
+                                                        MaterialTheme.colorScheme.outlineVariant
+                                                    },
+                                                    shape = CircleShape
+                                                )
+                                                .clickable { saveCustomSeed(swatch) },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            if (isSelected) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Check,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(activeCustomColor)
+                                            .border(
+                                                width = 1.5.dp,
+                                                color = MaterialTheme.colorScheme.outline,
+                                                shape = CircleShape
+                                            )
+                                            .clickable { showDialog = true },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Colorize,
+                                            contentDescription = stringResource(id = R.string.settings_color_pick_custom),
+                                            tint = if (activeCustomColor.luminance() > 0.5f) Color.Black else Color.White,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -588,7 +678,7 @@ fun ColorPickerButton(label: String, colorValue: Int?, fallbackColor: Color, onC
                 .size(40.dp)
                 .clip(CircleShape)
                 .background(color)
-                .border(1.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
+                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
                 .clickable(onClick = onClick)
         )
         Spacer(modifier = Modifier.height(4.dp))

@@ -27,11 +27,21 @@
     <string name="settings_language_label">Language</string>
     <string name="settings_language_dialog_title">Select Language</string>
     <string name="theme_mode_system">System</string>
+    <string name="theme_mode_system_resolved">System (%s)</string>
     <string name="theme_mode_light">Light</string>
     <string name="theme_mode_dark">Dark</string>
-    <string name="color_source_system">System</string>
+    <string name="color_source_system">System (Dynamic)</string>
+    <string name="color_source_system_subtitle">Matches device wallpaper colors</string>
     <string name="color_source_predefined">Predefined</string>
-    <string name="color_source_custom">Custom</string>
+    <string name="color_source_custom">Custom Accent</string>
+    <string name="settings_color_accent">Accent Color</string>
+    <string name="settings_color_pick_custom">Pick color</string>
+    <string name="palette_default">Indigo</string>
+    <string name="palette_ocean">Ocean</string>
+    <string name="palette_forest">Forest</string>
+    <string name="palette_sunset">Sunset</string>
+    <string name="palette_rose">Rose</string>
+    <string name="palette_monochrome">Monochrome</string>
 
     <!-- Languages -->
     <string name="language_system_default">System default</string>
@@ -91,6 +101,7 @@
     <string name="app_detail_category_selected">Selected</string>
     <string name="app_detail_icon_description">Application Icon</string>
     <string name="settings_translucent_background_label">Translucent Application Background</string>
+    <string name="settings_translucent_background_hint">Remove card borders and icon frames for a cleaner icon-only look.</string>
     <string name="settings_telemetry_title">Telemetry</string>
     <string name="settings_telemetry_label">Enable usage data and crash reporting</string>
     <string name="settings_telemetry_status_label">Status: </string>

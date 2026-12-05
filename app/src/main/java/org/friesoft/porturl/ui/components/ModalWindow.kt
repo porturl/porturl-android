@@ -90,35 +90,44 @@ fun ModalWindow(
                     modifier = Modifier
                         .offset { IntOffset(offset.x.roundToInt(), offset.y.roundToInt()) }
                         .width(600.dp)
-                        .heightIn(max = 800.dp)
-                        .clip(RoundedCornerShape(12.dp)),
-                    tonalElevation = 8.dp,
-                    shadowElevation = 8.dp,
+                        .heightIn(max = 800.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    shadowElevation = 10.dp,
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Column {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .background(MaterialTheme.colorScheme.surfaceContainer)
                                 .pointerInput(Unit) {
                                     detectDragGestures { change, dragAmount ->
                                         change.consume()
                                         offset += dragAmount
                                     }
                                 }
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = title,
                                 style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(onClick = onClose) {
-                                Icon(Icons.Default.Close, contentDescription = "Close")
+                                Icon(
+                                    Icons.Default.Close,
+                                    contentDescription = "Close",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        )
                         Box(modifier = Modifier.padding(16.dp)) {
                             content()
                         }

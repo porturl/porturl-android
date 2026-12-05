@@ -164,13 +164,25 @@ fun AdaptiveNavigationShell(
         drawerState = drawerState,
         modifier = Modifier,
         drawerContent = {
-             ModalDrawerSheet(
-                modifier = Modifier.width(240.dp),
-                drawerContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                drawerContentColor = MaterialTheme.colorScheme.onSurfaceVariant
-             ) {
+            ModalDrawerSheet(
+                modifier = Modifier.width(260.dp),
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                drawerContentColor = MaterialTheme.colorScheme.onSurface
+            ) {
+                val navItemColors = androidx.compose.material3.NavigationDrawerItemDefaults.colors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    unselectedContainerColor = Color.Transparent,
+                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    unselectedTextColor = MaterialTheme.colorScheme.onSurface
+                )
                 Column(Modifier.fillMaxSize()) {
-                    Column(modifier = Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                    ) {
                         destinations.forEach { item ->
                             val selected = isRouteSelected(currentRoute, item.route)
                             NavigationDrawerItem(
@@ -186,11 +198,17 @@ fun AdaptiveNavigationShell(
                                     )
                                 },
                                 label = { Text(stringResource(item.labelRes)) },
-                                modifier = Modifier.padding(vertical = 4.dp)
+                                colors = navItemColors,
+                                modifier = Modifier.padding(vertical = 2.dp)
                             )
                         }
                     }
-                    
+
+                    androidx.compose.material3.HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                    )
+
                     // Footer (Profile)
                     NavigationDrawerItem(
                         selected = currentRoute == Routes.Profile,
@@ -199,13 +217,14 @@ fun AdaptiveNavigationShell(
                             onProfileClick()
                         },
                         icon = {
-                            UserAvatar(currentUser = currentUser, backendUrl = backendUrl, size = 40.dp)
+                            UserAvatar(currentUser = currentUser, backendUrl = backendUrl, size = 36.dp)
                         },
                         label = { Text(stringResource(R.string.user_profile)) },
+                        colors = navItemColors,
                         modifier = Modifier.padding(12.dp)
                     )
                 }
-             }
+            }
         }
     ) {
         Scaffold(
@@ -230,114 +249,141 @@ fun AdaptiveNavigationShell(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
                 Surface(
-                    color = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 3.dp,
-                    modifier = Modifier.height(80.dp).fillMaxWidth()
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Menu (10%)
-                        Box(modifier = Modifier.weight(0.1f), contentAlignment = Alignment.Center) {
-                            IconButton(
-                                onClick = { scope.launch { drawerState.open() } },
-                                enabled = !isModalOpen
-                            ) {
-                                Icon(Icons.Default.Menu, contentDescription = stringResource(R.string.menu_description))
-                            }
-                        }
-                        
-                        // Search Bar (80%)
-                        Box(modifier = Modifier.weight(0.8f).padding(vertical = 8.dp)) {
-                            if (currentRoute == Routes.AppList) {
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = onSearchQueryChanged,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusRequester(searchFocusRequester)
-                                        .onFocusChanged { isSearchFocused = it.isFocused },
-                                    enabled = !isModalOpen,
-                                    placeholder = { Text(stringResource(R.string.search_placeholder)) },
-                                    singleLine = true,
-                                    leadingIcon = {
-                                        Icon(
-                                            Icons.Default.Search,
-                                            contentDescription = stringResource(R.string.search_description),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    },
-                                    trailingIcon = {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            if (windowSizeClass != WindowWidthSizeClass.Compact) {
-                                                IconButton(
-                                                    onClick = onRefresh,
-                                                    enabled = !isModalOpen
-                                                ) {
-                                                    Icon(Icons.Default.Refresh, contentDescription = stringResource(R.string.refresh_description))
-                                                }
-                                            }
-                                            if (searchQuery.isNotEmpty()) {
-                                                IconButton(
-                                                    onClick = { onSearchQueryChanged("") },
-                                                    enabled = !isModalOpen
-                                                ) {
-                                                    Icon(Icons.Default.Close, contentDescription = stringResource(R.string.clear_search_description))
-                                                }
-                                            }
-                                            IconButton(
-                                                onClick = {
-                                                    val nextMode = if (layoutMode == org.friesoft.porturl.data.model.LayoutMode.GRID)
-                                                        org.friesoft.porturl.data.model.LayoutMode.LIST
-                                                    else
-                                                        org.friesoft.porturl.data.model.LayoutMode.GRID
-                                                    onLayoutModeChanged(nextMode)
-                                                },
-                                                enabled = !isModalOpen
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (layoutMode == org.friesoft.porturl.data.model.LayoutMode.GRID)
-                                                        Icons.AutoMirrored.Filled.ViewList
-                                                    else
-                                                        Icons.Filled.GridView,
-                                                    contentDescription = stringResource(R.string.toggle_layout_description)
-                                                )
-                                            }
-                                        }
-                                    },
-                                    shape = CircleShape,
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = Color.Transparent,
-                                        unfocusedBorderColor = Color.Transparent,
-                                        focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                        disabledBorderColor = Color.Transparent,
-                                        disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                    )
-                                )
-                            }
-                        }
-
-                        // Home (10%)
-                        Box(modifier = Modifier.weight(0.1f), contentAlignment = Alignment.Center) {
-                            destinations.find { it.route == Routes.AppList }?.let { item ->
-                                val selected = isRouteSelected(currentRoute, item.route)
+                    Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+                        androidx.compose.material3.HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(68.dp)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            // Menu
+                            Box(modifier = Modifier.weight(0.12f), contentAlignment = Alignment.Center) {
                                 IconButton(
-                                    onClick = { onNavigate(item.route) },
+                                    onClick = { scope.launch { drawerState.open() } },
                                     enabled = !isModalOpen
                                 ) {
                                     Icon(
-                                        if (selected) item.selectedIcon else item.unselectedIcon,
-                                        contentDescription = stringResource(item.labelRes),
-                                        tint = if (selected) {
-                                            if (isModalOpen) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
-                                            else MaterialTheme.colorScheme.primary
-                                        } else {
-                                            if (isModalOpen) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                                            else MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
+                                        Icons.Default.Menu,
+                                        contentDescription = stringResource(R.string.menu_description),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                            }
+
+                            // Search Bar
+                            Box(modifier = Modifier.weight(0.76f).padding(vertical = 6.dp)) {
+                                if (currentRoute == Routes.AppList) {
+                                    OutlinedTextField(
+                                        value = searchQuery,
+                                        onValueChange = onSearchQueryChanged,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(searchFocusRequester)
+                                            .onFocusChanged { isSearchFocused = it.isFocused },
+                                        enabled = !isModalOpen,
+                                        placeholder = {
+                                            Text(
+                                                stringResource(R.string.search_placeholder),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        },
+                                        singleLine = true,
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.Search,
+                                                contentDescription = stringResource(R.string.search_description),
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        },
+                                        trailingIcon = {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                if (windowSizeClass != WindowWidthSizeClass.Compact) {
+                                                    IconButton(
+                                                        onClick = onRefresh,
+                                                        enabled = !isModalOpen
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.Refresh,
+                                                            contentDescription = stringResource(R.string.refresh_description),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                                if (searchQuery.isNotEmpty()) {
+                                                    IconButton(
+                                                        onClick = { onSearchQueryChanged("") },
+                                                        enabled = !isModalOpen
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.Close,
+                                                            contentDescription = stringResource(R.string.clear_search_description),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                }
+                                                IconButton(
+                                                    onClick = {
+                                                        val nextMode = if (layoutMode == org.friesoft.porturl.data.model.LayoutMode.GRID)
+                                                            org.friesoft.porturl.data.model.LayoutMode.LIST
+                                                        else
+                                                            org.friesoft.porturl.data.model.LayoutMode.GRID
+                                                        onLayoutModeChanged(nextMode)
+                                                    },
+                                                    enabled = !isModalOpen
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (layoutMode == org.friesoft.porturl.data.model.LayoutMode.GRID)
+                                                            Icons.AutoMirrored.Filled.ViewList
+                                                        else
+                                                            Icons.Filled.GridView,
+                                                        contentDescription = stringResource(R.string.toggle_layout_description),
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        shape = CircleShape,
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                            unfocusedBorderColor = Color.Transparent,
+                                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                            disabledBorderColor = Color.Transparent,
+                                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f)
+                                        )
+                                    )
+                                }
+                            }
+
+                            // Home
+                            Box(modifier = Modifier.weight(0.12f), contentAlignment = Alignment.Center) {
+                                destinations.find { it.route == Routes.AppList }?.let { item ->
+                                    val selected = isRouteSelected(currentRoute, item.route)
+                                    IconButton(
+                                        onClick = { onNavigate(item.route) },
+                                        enabled = !isModalOpen
+                                    ) {
+                                        Icon(
+                                            if (selected) item.selectedIcon else item.unselectedIcon,
+                                            contentDescription = stringResource(item.labelRes),
+                                            tint = if (selected) {
+                                                if (isModalOpen) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+                                                else MaterialTheme.colorScheme.primary
+                                            } else {
+                                                if (isModalOpen) MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -346,19 +392,27 @@ fun AdaptiveNavigationShell(
             },
             floatingActionButton = {
                 if (currentRoute == Routes.AppList && !isModalOpen) {
-                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                        FloatingActionButton(
+                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        androidx.compose.material3.SmallFloatingActionButton(
                             onClick = onAddCategory,
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ) { Icon(Icons.Default.CreateNewFolder, contentDescription = stringResource(R.string.add_category_description)) }
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ) {
+                            Icon(
+                                Icons.Default.CreateNewFolder,
+                                contentDescription = stringResource(R.string.add_category_description)
+                            )
+                        }
 
                         FloatingActionButton(
                             onClick = onAddApp,
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = stringResource(R.string.add_application_description))
+                            Icon(
+                                Icons.Default.Add,
+                                contentDescription = stringResource(R.string.add_application_description)
+                            )
                         }
                     }
                 }
