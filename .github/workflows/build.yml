@@ -504,7 +504,7 @@ jobs:
           packageName: org.friesoft.porturl
           releaseFiles: artifacts/**/*.aab
           track: internal
-          status: draft
+          status: completed
           releaseName: ${{ needs.build.outputs.versionName }}
           whatsNewDirectory: distribution/whatsnew
 

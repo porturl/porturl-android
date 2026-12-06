@@ -216,7 +216,7 @@ jobs:
           packageName: org.friesoft.porturl
           releaseFiles: app-release-${{ steps.release_info.outputs.tag }}.aab
           track: internal
-          status: draft
+          status: completed
           releaseName: ${{ steps.release_info.outputs.tag }}
           whatsNewDirectory: distribution/whatsnew
 

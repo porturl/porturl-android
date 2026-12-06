@@ -73,11 +73,10 @@ android {
         val isRelease = System.getenv("GITHUB_REF")?.startsWith("refs/tags/v") == true || System.getenv("IS_RELEASE_BUILD") == "true"
         
         // Robust Versioning:
-        // Formula: major(7) + minor(5) + patch(3) + build_number(2)
-        // e.g., 0.4.0 with commit count 172 -> 0 * 1000000 + 4 * 10000 + 0 * 100 + (172 % 100) = 40072
-        // We add a 'build track' digit (1 for releases, 0 for snapshots) if we want extra safety.
-        val trackDigit = if (isRelease) 1 else 0
-        versionCode = (major * 1000000) + (minor * 10000) + (patch * 100) + (envVersionCode % 100)
+        // Formula: major * 100_000_000 + minor * 1_000_000 + patch * 10_000 + commit_count
+        // e.g., 0.4.0 with commit count 209 -> 400209
+        // No modulo wrap-around, so versionCode strictly increases on every commit.
+        versionCode = (major * 100_000_000) + (minor * 1_000_000) + (patch * 10_000) + envVersionCode
         
         // Dynamic version name logic
         var version = versionStr
@@ -117,6 +116,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk {
+                debugSymbolLevel = "SYMBOL_TABLE"
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
