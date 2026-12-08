@@ -162,8 +162,11 @@ fun LoginScreen(
                             horizontalArrangement = Arrangement.End,
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            val requestLocalNetworkThenRetry = org.friesoft.porturl.ui.utils.rememberLocalNetworkPermissionRequester {
+                                authViewModel.checkBackendUrlValid()
+                            }
                             TextButton(
-                                onClick = { authViewModel.checkBackendUrlValid() }
+                                onClick = { requestLocalNetworkThenRetry() }
                             ) {
                                 Text(stringResource(id = R.string.login_retry_backend_check))
                             }

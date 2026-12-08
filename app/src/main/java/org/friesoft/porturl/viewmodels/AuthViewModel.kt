@@ -126,6 +126,17 @@ class AuthViewModel @Inject constructor(
         }
     }
 
+    fun onLocalNetworkPermissionGranted() {
+        viewModelScope.launch {
+            val url = settingsRepository.backendUrl.first()
+            _isBackendUrlValid.value = configRepository.validateBackendUrl(url)
+            if (_authState.value.isAuthorized) {
+                fetchCurrentUser()
+                checkIsAdminInternal()
+            }
+        }
+    }
+
     fun checkIsAdmin() {
         viewModelScope.launch {
             checkIsAdminInternal()

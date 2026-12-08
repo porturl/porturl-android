@@ -864,6 +864,9 @@ private fun ServerSettings(viewModel: SettingsViewModel) {
     val validationState by viewModel.validationState.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingState.collectAsStateWithLifecycle()
     var currentBackendUrl by remember(backendUrl) { mutableStateOf(backendUrl) }
+    val requestLocalNetworkThenValidate = org.friesoft.porturl.ui.utils.rememberLocalNetworkPermissionRequester {
+        viewModel.saveAndValidateBackendUrl(currentBackendUrl.trim())
+    }
 
     Column {
         SectionTitle(stringResource(id = R.string.settings_server_title))
@@ -894,7 +897,7 @@ private fun ServerSettings(viewModel: SettingsViewModel) {
         )
         Spacer(Modifier.height(16.dp))
         Button(
-            onClick = { viewModel.saveAndValidateBackendUrl(currentBackendUrl) },
+            onClick = { requestLocalNetworkThenValidate() },
             modifier = Modifier.fillMaxWidth(),
             enabled = validationState != ValidationState.LOADING
         ) {

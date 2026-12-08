@@ -30,6 +30,12 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.IntOffset
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import org.friesoft.porturl.ui.utils.isLocalNetworkPermissionGranted
+import org.friesoft.porturl.ui.utils.rememberLocalNetworkPermissionRequester
+
 /**
  * The main navigation component for the application.
  */
@@ -45,6 +51,21 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
     val backendUrl by hiltViewModel<org.friesoft.porturl.viewmodels.SettingsViewModel>().backendUrl.collectAsStateWithLifecycle(
         initialValue = org.friesoft.porturl.data.repository.SettingsRepository.DEFAULT_BACKEND_URL
     )
+
+    val context = LocalContext.current
+    var hasRequestedLocalNetwork by rememberSaveable { mutableStateOf(false) }
+    val requestLocalNetworkPermission = rememberLocalNetworkPermissionRequester { granted ->
+        if (granted) {
+            authViewModel.onLocalNetworkPermissionGranted()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!hasRequestedLocalNetwork && !isLocalNetworkPermissionGranted(context)) {
+            hasRequestedLocalNetwork = true
+            requestLocalNetworkPermission()
+        }
+    }
 
     val activity = androidx.activity.compose.LocalActivity.current!!
     val windowSizeClass = androidx.compose.material3.windowsizeclass.calculateWindowSizeClass(activity).widthSizeClass
