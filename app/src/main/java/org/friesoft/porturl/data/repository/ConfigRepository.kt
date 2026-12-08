@@ -85,10 +85,11 @@ class ConfigRepository @Inject constructor(
                 .readTimeout(5, TimeUnit.SECONDS)
                 .build()
 
+            val normalizedUrl = url.trim().let { if (it.endsWith("/")) it else "$it/" }
             val contentType = "application/json".toMediaType()
             val json = Json { ignoreUnknownKeys = true }
             val tempRetrofit = Retrofit.Builder()
-                .baseUrl(url)
+                .baseUrl(normalizedUrl)
                 .client(tempOkHttpClient)
                 .addConverterFactory(json.asConverterFactory(contentType))
                 .build()

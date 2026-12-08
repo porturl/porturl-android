@@ -97,14 +97,18 @@ class SettingsRepository @Inject constructor(@param:ApplicationContext private v
         )
     }
 
+    private val cachedBackendUrl = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
     /**
      * Saves the provided backend URL to the DataStore.
      *
      * @param backendUrl The new backend URL to save.
      */
     suspend fun saveBackendUrl(backendUrl: String) {
+        val normalized = backendUrl.trim()
+        cachedBackendUrl.set(normalized)
         context.dataStore.edit { settings ->
-            settings[BACKEND_URL_KEY] = backendUrl
+            settings[BACKEND_URL_KEY] = normalized
         }
     }
 
@@ -152,13 +156,15 @@ class SettingsRepository @Inject constructor(@param:ApplicationContext private v
 
     /**
      * A synchronous helper function to get the current backend URL.
-     * This is required by the Hilt module to provide the initial Retrofit instance,
-     * as Hilt's @Provides methods cannot be suspend functions.
+     * Uses an in-memory cache kept in sync with [saveBackendUrl] to avoid blocking on every request.
      *
      * @return The current backend URL as a String.
      */
-    fun getBackendUrlBlocking(): String = runBlocking {
-        backendUrl.first()
+    fun getBackendUrlBlocking(): String {
+        cachedBackendUrl.get()?.let { return it }
+        return runBlocking {
+            backendUrl.first().also { cachedBackendUrl.set(it) }
+        }
     }
 
     fun isTelemetryEnabledBlocking(): Boolean = runBlocking {

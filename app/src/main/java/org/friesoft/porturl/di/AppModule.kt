@@ -69,10 +69,12 @@ object AppModule {
 
     private fun createOkHttpClient(
         context: Context,
+        dynamicBaseUrlInterceptor: org.friesoft.porturl.data.auth.DynamicBaseUrlInterceptor,
         authInterceptor: AuthInterceptor? = null
     ): OkHttpClient {
         val logging = HttpLoggingInterceptor().setLevel(HttpLoggingInterceptor.Level.BODY)
         val builder = OkHttpClient.Builder()
+            .addInterceptor(dynamicBaseUrlInterceptor)
             .apply {
                 if (authInterceptor != null) {
                     addInterceptor(authInterceptor)
@@ -90,14 +92,12 @@ object AppModule {
 
     private fun createRetrofit(
         okHttpClient: OkHttpClient,
-        settingsRepository: SettingsRepository,
         json: Json,
         yamlMapper: ObjectMapper? = null
     ): Retrofit {
-        val backendUrl = settingsRepository.getBackendUrlBlocking()
         val contentType = "application/json".toMediaType()
         return Retrofit.Builder()
-            .baseUrl(backendUrl)
+            .baseUrl(org.friesoft.porturl.data.auth.DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
             .client(okHttpClient)
             .addConverterFactory(ScalarsConverterFactory.create())
             .apply {
@@ -113,17 +113,18 @@ object AppModule {
     @Singleton
     @Provides
     @Named("unauthenticated_client")
-    fun provideUnauthenticatedOkHttpClient(@ApplicationContext context: Context): OkHttpClient =
-        createOkHttpClient(context)
+    fun provideUnauthenticatedOkHttpClient(
+        @ApplicationContext context: Context,
+        dynamicBaseUrlInterceptor: org.friesoft.porturl.data.auth.DynamicBaseUrlInterceptor
+    ): OkHttpClient = createOkHttpClient(context, dynamicBaseUrlInterceptor)
 
     @Singleton
     @Provides
     @Named("unauthenticated_retrofit")
     fun provideUnauthenticatedRetrofit(
         @Named("unauthenticated_client") okHttpClient: OkHttpClient,
-        settingsRepository: SettingsRepository,
         json: Json
-    ): Retrofit = createRetrofit(okHttpClient, settingsRepository, json)
+    ): Retrofit = createRetrofit(okHttpClient, json)
 
     // --- CLIENT FOR AUTHENTICATED API CALLS ---
     @Singleton
@@ -131,17 +132,17 @@ object AppModule {
     @Named("authenticated_client")
     fun provideAuthenticatedOkHttpClient(
         @ApplicationContext context: Context,
+        dynamicBaseUrlInterceptor: org.friesoft.porturl.data.auth.DynamicBaseUrlInterceptor,
         authInterceptor: AuthInterceptor
-    ): OkHttpClient = createOkHttpClient(context, authInterceptor)
+    ): OkHttpClient = createOkHttpClient(context, dynamicBaseUrlInterceptor, authInterceptor)
 
     @Singleton
     @Provides
     @Named("authenticated_retrofit")
     fun provideAuthenticatedRetrofit(
         @Named("authenticated_client") okHttpClient: OkHttpClient,
-        settingsRepository: SettingsRepository,
         json: Json
-    ): Retrofit = createRetrofit(okHttpClient, settingsRepository, json)
+    ): Retrofit = createRetrofit(okHttpClient, json)
 
     @Singleton
     @Provides
@@ -155,10 +156,9 @@ object AppModule {
     @Named("admin_retrofit")
     fun provideAdminRetrofit(
         @Named("authenticated_client") okHttpClient: OkHttpClient,
-        settingsRepository: SettingsRepository,
         @Named("yaml_mapper") yamlMapper: ObjectMapper,
         json: Json
-    ): Retrofit = createRetrofit(okHttpClient, settingsRepository, json, yamlMapper)
+    ): Retrofit = createRetrofit(okHttpClient, json, yamlMapper)
 
     private class YamlConverterFactory(private val mapper: ObjectMapper) : Converter.Factory() {
         private val mediaType = "application/x-yaml".toMediaType()

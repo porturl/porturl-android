@@ -62,12 +62,18 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             val currentAuthState = authStateManager.current
             _authState.value = currentAuthState
-            checkBackendUrlValid()
             if (currentAuthState.isAuthorized) {
                 // Fetch user first to ensure they exist on the backend
                 fetchCurrentUser()
                 // Then check roles
                 checkIsAdminInternal()
+            }
+        }
+
+        viewModelScope.launch {
+            settingsRepository.backendUrl.collect { url ->
+                _loginError.value = null
+                _isBackendUrlValid.value = configRepository.validateBackendUrl(url)
             }
         }
 
