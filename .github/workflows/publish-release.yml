@@ -215,7 +215,7 @@ jobs:
           serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
           packageName: org.friesoft.porturl
           releaseFiles: app-release-${{ steps.release_info.outputs.tag }}.aab
-          tracks: internal
+          tracks: alpha
           status: completed
           releaseName: ${{ steps.release_info.outputs.tag }}
           whatsNewDirectory: distribution/whatsnew
