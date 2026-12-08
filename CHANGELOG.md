@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.5.0](https://github.com/porturl/porturl-android/compare/v0.4.0...v0.5.0) (2026-12-08)
+
+
+### Features
+
+* add build information ([985251d](https://github.com/porturl/porturl-android/commit/985251d12ebc06e336bb101bb857f61d32ed9723))
+* icon fetching from slfh.st or the favicon of the app itself ([11a9fdd](https://github.com/porturl/porturl-android/commit/11a9fdd239f8ceb242b7a84a86de6a3aff4a7e53))
+* improve theming ([6d9a5c3](https://github.com/porturl/porturl-android/commit/6d9a5c35d2e8bbf5feeb67d5ddd5cb62dbfe2342))
+* responsive design for user management ([ada2e8a](https://github.com/porturl/porturl-android/commit/ada2e8a4a42969fa483a6fe08de54a443c76d82e))
+* update openapi.yaml to support paging (unused by android app) ([66478a7](https://github.com/porturl/porturl-android/commit/66478a7e67bd5ec56cde7a9bc8a7e3d8a1621286))
+
+
+### Bug Fixes
+
+* allow local network access on android 17 ([ed95591](https://github.com/porturl/porturl-android/commit/ed95591bfcf59f71225f7a932e5c84682516c045))
+* dynamically apply backend URL changes without app restart ([bded82f](https://github.com/porturl/porturl-android/commit/bded82f494886d628b8e9b011beeac525c329c2d))
+* explicitly specify tls 1.3 for ssl connections ([c50cbbe](https://github.com/porturl/porturl-android/commit/c50cbbeb5d74447244148178e0e54b80572d9fb2))
+* improve custom sortorder/dragging ([cb5a552](https://github.com/porturl/porturl-android/commit/cb5a55201a6ef9ea17089acbb7d77287dfc11bad))
+* ssl conneciton ([b6abee2](https://github.com/porturl/porturl-android/commit/b6abee23b0619a09486b96348512536435faad74))
+* use staggered grid for categories to remove vertical gaps ([19cf60c](https://github.com/porturl/porturl-android/commit/19cf60cd2d559b87db51c8e7c902492a7bd5e072))
+
 ## [0.4.0](https://github.com/porturl/porturl-android/compare/v0.3.0...v0.4.0) (2026-02-28)
 
 
