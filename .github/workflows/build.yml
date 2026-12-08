@@ -82,7 +82,7 @@ jobs:
 
       - name: Validate Gradle wrapper
         if: steps.changes.outputs.has-changes == 'true' || github.event_name == 'workflow_dispatch'
-        uses: gradle/actions/wrapper-validation@39fdf500b386709a9a4a769f717dad447ac345b9 # v6
+        uses: gradle/actions/wrapper-validation@c0152e9a6b68fc2b5c1f256331f2e8f82b68ad62 # v6
 
       - name: Run Lint and Unit Tests
         if: steps.changes.outputs.has-changes == 'true' || github.event_name == 'workflow_dispatch'
