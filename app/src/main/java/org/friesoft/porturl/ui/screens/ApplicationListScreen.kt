@@ -708,7 +708,7 @@ fun ApplicationListScreen(
                             } else {
                                 LazyVerticalStaggeredGrid(
                                     state = gridState,
-                                    columns = StaggeredGridCells.Adaptive(minSize = 320.dp),
+                                    columns = StaggeredGridCells.Adaptive(minSize = 270.dp),
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
