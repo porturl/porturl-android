@@ -1,5 +1,6 @@
 package org.friesoft.porturl.viewmodels
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -8,18 +9,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.friesoft.porturl.client.model.User
+import org.friesoft.porturl.data.repository.ImageRepository
 import org.friesoft.porturl.data.repository.UserRepository
 import javax.inject.Inject
 
 @HiltViewModel
 class UserListViewModel @Inject constructor(
-    private val userRepository: UserRepository
+    private val userRepository: UserRepository,
+    private val imageRepository: ImageRepository
 ) : ViewModel() {
 
     data class UiState(
         val users: List<User> = emptyList(),
         val selectedUser: User? = null,
         val isLoading: Boolean = false,
+        val isCreating: Boolean = false,
         val error: String? = null
     )
 
@@ -34,12 +38,38 @@ class UserListViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(selectedUser = user)
     }
 
+    fun clearError() {
+        _uiState.value = _uiState.value.copy(error = null)
+    }
+
+    fun refreshUserInList(updatedUser: User) {
+        val currentState = _uiState.value
+        val updatedList = currentState.users.map { existing ->
+            if (existing.id == updatedUser.id) updatedUser else existing
+        }
+        val updatedSelected = if (currentState.selectedUser?.id == updatedUser.id) {
+            updatedUser
+        } else {
+            currentState.selectedUser
+        }
+        _uiState.value = currentState.copy(
+            users = updatedList,
+            selectedUser = updatedSelected
+        )
+    }
+
     fun loadUsers() {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
+            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
             try {
                 val users = userRepository.getAllUsers()
-                _uiState.value = _uiState.value.copy(users = users, isLoading = false)
+                val currentSelectedId = _uiState.value.selectedUser?.id
+                val refreshedSelected = currentSelectedId?.let { id -> users.find { it.id == id } }
+                _uiState.value = _uiState.value.copy(
+                    users = users,
+                    selectedUser = refreshedSelected,
+                    isLoading = false
+                )
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(isLoading = false, error = e.message)
             }
@@ -51,10 +81,10 @@ class UserListViewModel @Inject constructor(
             try {
                 user.id?.let {
                     userRepository.deleteUser(it)
-                    loadUsers()
                     if (_uiState.value.selectedUser?.id == it) {
                         selectUser(null)
                     }
+                    loadUsers()
                 }
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(error = e.message)
@@ -62,14 +92,37 @@ class UserListViewModel @Inject constructor(
         }
     }
 
-    fun createUser(username: String, email: String?) {
+    fun createUser(
+        username: String,
+        email: String?,
+        firstName: String? = null,
+        lastName: String? = null,
+        imageUri: Uri? = null,
+        onSuccess: () -> Unit = {}
+    ) {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
+            _uiState.value = _uiState.value.copy(isCreating = true, error = null)
             try {
-                userRepository.createUser(User(username = username, email = email))
+                val uploadedFilename = if (imageUri != null) {
+                    imageRepository.uploadImage(imageUri)
+                        ?: throw Exception("Failed to upload profile picture")
+                } else {
+                    null
+                }
+                userRepository.createUser(
+                    User(
+                        username = username.trim(),
+                        email = email?.trim()?.ifBlank { null },
+                        firstName = firstName?.trim()?.ifBlank { null },
+                        lastName = lastName?.trim()?.ifBlank { null },
+                        image = uploadedFilename
+                    )
+                )
+                _uiState.value = _uiState.value.copy(isCreating = false)
                 loadUsers()
+                onSuccess()
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(isLoading = false, error = e.message)
+                _uiState.value = _uiState.value.copy(isCreating = false, error = e.message)
             }
         }
     }

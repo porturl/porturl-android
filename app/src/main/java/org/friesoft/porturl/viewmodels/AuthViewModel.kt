@@ -88,6 +88,12 @@ class AuthViewModel @Inject constructor(
         }
     }
 
+    fun refreshCurrentUser() {
+        viewModelScope.launch {
+            fetchCurrentUser()
+        }
+    }
+
     private suspend fun fetchCurrentUser() {
         if (_authState.value.isAuthorized) {
             try {

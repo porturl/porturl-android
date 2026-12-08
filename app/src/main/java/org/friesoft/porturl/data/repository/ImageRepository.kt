@@ -26,23 +26,29 @@ class ImageRepository @Inject constructor(
      */
     suspend fun uploadImage(imageUri: Uri): String? {
         val contentResolver = context.contentResolver
-        // Open an input stream to the image file
-        val inputStream = contentResolver.openInputStream(imageUri) ?: return null
+        val mimeType = contentResolver.getType(imageUri)
+        val bytes = contentResolver.openInputStream(imageUri)?.use { it.readBytes() } ?: return null
 
-        // Create a request body from the file's bytes
-        val requestBody = inputStream.readBytes().toRequestBody(
-            contentResolver.getType(imageUri)?.toMediaTypeOrNull()
-        )
+        val extension = when (mimeType?.lowercase()) {
+            "image/jpeg", "image/jpg" -> "jpg"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "image/svg+xml" -> "svg"
+            else -> "png"
+        }
 
-        // Create the multipart form data part
+        val requestBody = bytes.toRequestBody(mimeType?.toMediaTypeOrNull())
         val filePart = MultipartBody.Part.createFormData(
             "file",
-            "upload.png", // The filename doesn't matter as the backend generates a UUID
+            "upload.$extension",
             requestBody
         )
 
-        // Call the API and return the filename from the response
-        return imageApi.uploadImage(filePart).body()?.filename
+        val response = imageApi.uploadImage(filePart)
+        if (!response.isSuccessful) {
+            throw Exception("Failed to upload image (${response.code()})")
+        }
+        return response.body()?.filename
     }
 
     suspend fun searchIcons(query: String?, limit: Int = 24): List<IconCatalogEntry> {

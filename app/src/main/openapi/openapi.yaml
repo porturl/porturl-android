@@ -1022,6 +1022,12 @@ components:
         email:
           type: string
           nullable: true
+        firstName:
+          type: string
+          nullable: true
+        lastName:
+          type: string
+          nullable: true
         providerUserId:
           type: string
           nullable: true
@@ -1093,8 +1099,15 @@ components:
     UserUpdateRequest:
       type: object
       properties:
+        firstName:
+          type: string
+          nullable: true
+        lastName:
+          type: string
+          nullable: true
         image:
           type: string
+          nullable: true
 
     ImageUploadResponse:
       type: object

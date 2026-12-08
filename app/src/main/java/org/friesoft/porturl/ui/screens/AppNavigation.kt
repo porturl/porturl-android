@@ -83,7 +83,7 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
         )
     }
 
-    val userKey = (currentUser?.email ?: "anonymous") + "_" + authState.isAuthorized
+    val userKey = (currentUser?.providerUserId ?: currentUser?.id?.toString() ?: "anonymous") + "_" + authState.isAuthorized
 
     key(userKey) {
         val navigationState = rememberNavigationState(

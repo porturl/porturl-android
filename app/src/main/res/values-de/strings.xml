@@ -137,8 +137,16 @@
     <!-- User Management -->
     <string name="manage_users_title">Benutzer verwalten</string>
     <string name="create_user_title">Benutzer erstellen</string>
+    <string name="edit_user_title">Benutzer bearbeiten</string>
     <string name="user_username_label">Benutzername</string>
+    <string name="user_first_name_label">Vorname (Optional)</string>
+    <string name="user_last_name_label">Nachname (Optional)</string>
     <string name="user_email_label">E-Mail (Optional)</string>
+    <string name="change_profile_picture">Profilbild ändern</string>
+    <string name="remove_profile_picture">Bild entfernen</string>
+    <string name="select_user_hint">Wählen Sie einen Benutzer aus, um Details anzuzeigen</string>
+    <string name="you_label">Sie</string>
+    <string name="current_roles_title">Aktuelle Rollen</string>
     <string name="user_permissions_title">Benutzerberechtigungen</string>
     <string name="user_permissions_grant_access">Zugriff gewähren</string>
     <string name="no_roles_defined">Keine Rollen für diese App definiert.</string>

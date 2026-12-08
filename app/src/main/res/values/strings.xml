@@ -137,8 +137,16 @@
     <!-- User Management -->
     <string name="manage_users_title">Manage Users</string>
     <string name="create_user_title">Create User</string>
+    <string name="edit_user_title">Edit User</string>
     <string name="user_username_label">Username</string>
+    <string name="user_first_name_label">First Name (Optional)</string>
+    <string name="user_last_name_label">Last Name (Optional)</string>
     <string name="user_email_label">Email (Optional)</string>
+    <string name="change_profile_picture">Change profile picture</string>
+    <string name="remove_profile_picture">Remove picture</string>
+    <string name="select_user_hint">Select a user to see details</string>
+    <string name="you_label">You</string>
+    <string name="current_roles_title">Current Roles</string>
     <string name="user_permissions_title">User Permissions</string>
     <string name="user_permissions_grant_access">Grant Access</string>
     <string name="no_roles_defined">No roles defined for this app.</string>

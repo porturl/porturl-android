@@ -15,7 +15,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -24,6 +23,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.friesoft.porturl.R
 import org.friesoft.porturl.ui.components.PortUrlTopAppBar
 import org.friesoft.porturl.ui.components.UserAvatar
+import org.friesoft.porturl.ui.components.displayName
+import org.friesoft.porturl.ui.components.fullName
 import org.friesoft.porturl.ui.navigation.Navigator
 import org.friesoft.porturl.viewmodels.AuthViewModel
 import org.friesoft.porturl.viewmodels.SettingsViewModel
@@ -68,6 +69,7 @@ fun ProfileScreen(
                 )
             }
         ) { paddingValues ->
+            val fullName = currentUser?.fullName().orEmpty()
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -91,7 +93,7 @@ fun ProfileScreen(
                     ) {
                         Icon(
                             Icons.Default.PhotoCamera,
-                            contentDescription = stringResource(R.string.edit_button_text),
+                            contentDescription = stringResource(R.string.change_profile_picture),
                             modifier = Modifier.size(20.dp)
                         )
                     }
@@ -101,10 +103,26 @@ fun ProfileScreen(
 
                 // User Info
                 Text(
-                    text = currentUser?.email ?: "",
+                    text = currentUser?.displayName().orEmpty(),
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold
                 )
+                if (fullName.isNotEmpty() && !currentUser?.username.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "@${currentUser?.username}",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                currentUser?.email?.takeIf { it.isNotBlank() }?.let { email ->
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = email,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(48.dp))
 
@@ -127,7 +145,7 @@ fun ProfileScreen(
                 // Roles
                 if (userRoles.isNotEmpty()) {
                     Text(
-                        text = "Current Roles",
+                        text = stringResource(R.string.current_roles_title),
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

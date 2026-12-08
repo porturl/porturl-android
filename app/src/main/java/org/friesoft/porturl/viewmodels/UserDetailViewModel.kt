@@ -1,5 +1,6 @@
 package org.friesoft.porturl.viewmodels
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -9,23 +10,27 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.friesoft.porturl.client.model.Application
 import org.friesoft.porturl.client.model.ApplicationWithRolesDto
+import org.friesoft.porturl.client.model.User
 import org.friesoft.porturl.data.repository.ApplicationRepository
+import org.friesoft.porturl.data.repository.ImageRepository
 import org.friesoft.porturl.data.repository.UserRepository
 import javax.inject.Inject
 
 @HiltViewModel
 class UserDetailViewModel @Inject constructor(
     private val userRepository: UserRepository,
-    private val applicationRepository: ApplicationRepository
+    private val applicationRepository: ApplicationRepository,
+    private val imageRepository: ImageRepository
 ) : ViewModel() {
 
     private var userId: Long = -1
 
     data class UiState(
-        val user: org.friesoft.porturl.client.model.User? = null,
+        val user: User? = null,
         val userRoles: List<String> = emptyList(),
         val allApplications: List<ApplicationWithRolesDto> = emptyList(),
         val isLoading: Boolean = false,
+        val isSaving: Boolean = false,
         val error: String? = null
     )
 
@@ -42,12 +47,16 @@ class UserDetailViewModel @Inject constructor(
         loadData()
     }
 
+    fun clearError() {
+        _uiState.value = _uiState.value.copy(error = null)
+    }
+
     private fun loadData() {
         if (userId == -1L) return
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true)
+            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
             try {
-                val user = userRepository.getAllUsers().find { it.id == userId }
+                val user = userRepository.getUserById(userId)
                 val roles = userRepository.getUserRoles(userId)
                 val apps = applicationRepository.getAllApplicationsWithRoles()
                 _uiState.value = UiState(
@@ -62,26 +71,74 @@ class UserDetailViewModel @Inject constructor(
         }
     }
 
+    fun updateUser(
+        username: String,
+        email: String?,
+        firstName: String?,
+        lastName: String?,
+        newImageUri: Uri?,
+        removeImage: Boolean,
+        onSuccess: (User) -> Unit = {}
+    ) {
+        val currentUser = _uiState.value.user ?: return
+        val targetId = currentUser.id ?: userId
+        if (targetId == -1L) return
+
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSaving = true, error = null)
+            try {
+                val imageFilename = when {
+                    newImageUri != null -> {
+                        imageRepository.uploadImage(newImageUri)
+                            ?: throw Exception("Failed to upload profile picture")
+                    }
+                    removeImage -> null
+                    else -> currentUser.image
+                }
+
+                val updated = userRepository.updateUser(
+                    targetId,
+                    currentUser.copy(
+                        username = username.trim(),
+                        email = email?.trim()?.ifBlank { null },
+                        firstName = firstName?.trim()?.ifBlank { null },
+                        lastName = lastName?.trim()?.ifBlank { null },
+                        image = imageFilename
+                    )
+                )
+
+                _uiState.value = _uiState.value.copy(
+                    user = updated,
+                    isSaving = false,
+                    error = null
+                )
+                onSuccess(updated)
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(isSaving = false, error = e.message)
+            }
+        }
+    }
+
     fun toggleRole(app: Application, role: String, isChecked: Boolean) {
         if (isChecked) assignRole(app, role) else unassignRole(app, role)
     }
 
     private fun assignRole(app: Application, role: String) {
         viewModelScope.launch {
-             try {
+            try {
                 val appId = app.id ?: return@launch
                 userRepository.assignRole(appId, userId, role)
                 val newRoles = userRepository.getUserRoles(userId)
                 _uiState.value = _uiState.value.copy(userRoles = newRoles)
             } catch (e: Exception) {
-                 _uiState.value = _uiState.value.copy(error = e.message)
+                _uiState.value = _uiState.value.copy(error = e.message)
             }
         }
     }
 
     private fun unassignRole(app: Application, role: String) {
         viewModelScope.launch {
-             try {
+            try {
                 val appId = app.id ?: return@launch
                 userRepository.unassignRole(appId, userId, role)
                 val newRoles = userRepository.getUserRoles(userId)
