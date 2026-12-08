@@ -26,12 +26,12 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
+import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
+import androidx.compose.foundation.lazy.staggeredgrid.items
+import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -274,7 +274,7 @@ fun ApplicationListScreen(
     var frozenAppBounds by remember { mutableStateOf<Map<String, Rect>?>(null) }
 
     val listState = rememberLazyListState()
-    val gridState = rememberLazyGridState()
+    val gridState = rememberLazyStaggeredGridState()
     var listBounds by remember { mutableStateOf<Rect?>(null) }
     var lastPointerType by remember { mutableStateOf(PointerType.Touch) }
 
@@ -706,13 +706,13 @@ fun ApplicationListScreen(
                                     }
                                 }
                             } else {
-                                LazyVerticalGrid(
+                                LazyVerticalStaggeredGrid(
                                     state = gridState,
-                                    columns = GridCells.Adaptive(minSize = 320.dp),
+                                    columns = StaggeredGridCells.Adaptive(minSize = 320.dp),
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(16.dp),
                                     horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                                    verticalItemSpacing = 16.dp
                                 ) {
                                     items(displayedCategories, key = { "cat_${it.category.id}" }) { entry ->
                                         renderCategory(entry, Modifier.fillMaxWidth(), Modifier.animateItem())
