@@ -301,6 +301,9 @@ jobs:
       packages: write
       id-token: write
 
+    outputs:
+      snapshotTag: ${{ steps.snapshot_meta.outputs.tag }}
+
     steps:
       - name: Checkout code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
@@ -419,17 +422,24 @@ jobs:
           echo "Release assets prepared:"
           find . -type f -ls
 
-      - name: Remove existing snapshot release
+      - name: Generate snapshot tag
+        id: snapshot_meta
+        run: |
+          TAG="snapshot-$(date -u +%Y%m%d-%H%M%S)"
+          NAME="🚧 Development Build (Snapshot $(date -u '+%Y-%m-%d %H:%M UTC'))"
+          echo "tag=$TAG" >> $GITHUB_OUTPUT
+          echo "name=$NAME" >> $GITHUB_OUTPUT
+
+      - name: Remove existing snapshot releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view snapshot --repo ${{ github.repository }} >/dev/null 2>&1; then
-            echo "Deleting existing snapshot release..."
-            gh release delete snapshot --cleanup-tag --yes --repo ${{ github.repository }}
-            echo "Deleted existing snapshot release"
-          else
-            echo "No existing snapshot release found"
-          fi
+          gh release list --repo ${{ github.repository }} --limit 100 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease and (.tagName == "snapshot" or (.tagName | startswith("snapshot-")))) | .tagName' | while read -r old_tag; do
+            if [ -n "$old_tag" ]; then
+              echo "Deleting existing snapshot release: $old_tag"
+              gh release delete "$old_tag" --cleanup-tag --yes --repo ${{ github.repository }} || true
+            fi
+          done
 
       - name: Create snapshot release
         uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
@@ -439,9 +449,10 @@ jobs:
             artifacts/**/*.aab
             artifacts/**/*.apk
             artifacts/checksums.txt
-          tag: "snapshot"
-          name: "🚧 Development Build (Snapshot)"
+          tag: "${{ steps.snapshot_meta.outputs.tag }}"
+          name: "${{ steps.snapshot_meta.outputs.name }}"
           prerelease: true
+          immutableCreate: true
           generateReleaseNotes: true
           makeLatest: false
           body: |
@@ -530,7 +541,7 @@ jobs:
             echo "- Commit: ${{ needs.build.outputs.commitSha }}" >> $GITHUB_STEP_SUMMARY
           
             if [[ "${{ needs.release-snapshot.result }}" == "success" ]]; then
-              echo "- Snapshot Release: [Created](https://github.com/${{ github.repository }}/releases/tag/snapshot)" >> $GITHUB_STEP_SUMMARY
+              echo "- Snapshot Release: [Created](https://github.com/${{ github.repository }}/releases/tag/${{ needs.release-snapshot.outputs.snapshotTag }})" >> $GITHUB_STEP_SUMMARY
             fi
           fi
           
