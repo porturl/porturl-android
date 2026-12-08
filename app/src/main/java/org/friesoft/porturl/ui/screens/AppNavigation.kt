@@ -158,10 +158,18 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
                     CategoryDetailScreen(navigator = navigator, categoryId = key.categoryId, sharedViewModel = sharedViewModel)
                 }
                 entry<Routes.UserList> {
-                    UserListScreen(navigator = navigator, windowSizeClass = windowSizeClass)
+                    UserListScreen(
+                        navigator = navigator,
+                        windowSizeClass = windowSizeClass,
+                        authViewModel = authViewModel
+                    )
                 }
                 entry<Routes.UserDetail> { key ->
-                    UserDetailScreen(navigator = navigator, userId = key.userId)
+                    UserDetailScreen(
+                        navigator = navigator,
+                        userId = key.userId,
+                        authViewModel = authViewModel
+                    )
                 }
                 entry<Routes.Profile> {
                     ProfileScreen(navigator = navigator, authViewModel = authViewModel)

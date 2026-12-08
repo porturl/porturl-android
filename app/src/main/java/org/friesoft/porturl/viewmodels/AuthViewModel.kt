@@ -86,6 +86,14 @@ class AuthViewModel @Inject constructor(
                 _showSessionExpiredDialog.value = true
             }
         }
+
+        viewModelScope.launch {
+            userRepository.userUpdates.collect { updated ->
+                if (_currentUser.value?.id == updated.id) {
+                    _currentUser.value = updated
+                }
+            }
+        }
     }
 
     fun refreshCurrentUser() {

@@ -32,6 +32,11 @@ class UserListViewModel @Inject constructor(
 
     init {
         loadUsers()
+        viewModelScope.launch {
+            userRepository.userUpdates.collect { updated ->
+                refreshUserInList(updated)
+            }
+        }
     }
 
     fun selectUser(user: User?) {
@@ -58,9 +63,11 @@ class UserListViewModel @Inject constructor(
         )
     }
 
-    fun loadUsers() {
+    fun loadUsers(showLoading: Boolean = true) {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+            if (showLoading || _uiState.value.users.isEmpty()) {
+                _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+            }
             try {
                 val users = userRepository.getAllUsers()
                 val currentSelectedId = _uiState.value.selectedUser?.id

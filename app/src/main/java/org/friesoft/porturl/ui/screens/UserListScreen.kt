@@ -62,6 +62,10 @@ fun UserListScreen(
     var userToDelete by remember { mutableStateOf<User?>(null) }
     var showCreateDialog by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        viewModel.loadUsers(showLoading = false)
+    }
+
     LaunchedEffect(uiState.error) {
         uiState.error?.let {
             snackbarHostState.showSnackbar(it)

@@ -1,5 +1,8 @@
 package org.friesoft.porturl.data.repository
 
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import org.friesoft.porturl.client.api.ApplicationApi
 import org.friesoft.porturl.client.api.UserApi
 import org.friesoft.porturl.client.model.User
@@ -13,6 +16,9 @@ class UserRepository @Inject constructor(
     private val userApi: UserApi,
     private val applicationApi: ApplicationApi
 ) {
+    private val _userUpdates = MutableSharedFlow<User>(extraBufferCapacity = 8)
+    val userUpdates: SharedFlow<User> = _userUpdates.asSharedFlow()
+
     suspend fun getCurrentUser(): User {
         return userApi.getCurrentUser().body() ?: throw Exception("User not found")
     }
@@ -29,7 +35,9 @@ class UserRepository @Inject constructor(
                 image = image
             )
         )
-        return requireSuccess(response, "Failed to update user")
+        return requireSuccess(response, "Failed to update user").also {
+            _userUpdates.tryEmit(it)
+        }
     }
 
     suspend fun getAllUsers(): List<User> {
@@ -48,7 +56,9 @@ class UserRepository @Inject constructor(
 
     suspend fun updateUser(userId: Long, user: User): User {
         val response = userApi.updateUser(userId, user)
-        return requireSuccess(response, "Failed to update user")
+        return requireSuccess(response, "Failed to update user").also {
+            _userUpdates.tryEmit(it)
+        }
     }
 
     suspend fun getCurrentUserRoles(): List<String> {
