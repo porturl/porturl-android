@@ -494,7 +494,7 @@ jobs:
           serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
           packageName: org.friesoft.porturl
           releaseFiles: artifacts/**/*.aab
-          track: internal
+          tracks: internal
           status: completed
           releaseName: ${{ needs.build.outputs.versionName }}
           whatsNewDirectory: distribution/whatsnew
