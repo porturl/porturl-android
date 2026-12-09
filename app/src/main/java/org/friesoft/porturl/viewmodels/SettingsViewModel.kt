@@ -27,6 +27,11 @@ import org.friesoft.porturl.data.model.ColorSource
 import org.friesoft.porturl.data.model.CustomColors
 import org.friesoft.porturl.data.model.ThemeMode
 import org.friesoft.porturl.data.model.UserPreferences
+import org.friesoft.porturl.data.model.VpnConfig
+import org.friesoft.porturl.data.model.VpnProvider
+import org.friesoft.porturl.data.network.BackendConnectivityMonitor
+import org.friesoft.porturl.data.network.VpnController
+import org.friesoft.porturl.data.network.VpnEnvironmentStatus
 import org.friesoft.porturl.data.repository.AdminRepository
 import org.friesoft.porturl.data.repository.BrandingInfo
 import org.friesoft.porturl.data.repository.BrandingRepository
@@ -60,6 +65,8 @@ class SettingsViewModel @Inject constructor(
     private val userRepository: UserRepository,
     private val adminRepository: AdminRepository,
     private val appLocaleManager: AppLocaleManager,
+    private val connectivityMonitor: BackendConnectivityMonitor,
+    private val vpnController: VpnController,
     @param:javax.inject.Named("yaml_mapper") private val yamlMapper: com.fasterxml.jackson.databind.ObjectMapper,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
@@ -75,6 +82,15 @@ class SettingsViewModel @Inject constructor(
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = null
         )
+
+    val vpnConfig: StateFlow<VpnConfig> = settingsRepository.vpnConfig
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = VpnConfig()
+        )
+
+    val vpnEnvironment: StateFlow<VpnEnvironmentStatus> = connectivityMonitor.vpnEnvironment
 
     private val _isAdmin = MutableStateFlow(false)
     val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
@@ -100,6 +116,7 @@ class SettingsViewModel @Inject constructor(
         loadBackendInfo()
         checkAdminStatus()
         loadAppVersion()
+        connectivityMonitor.refreshVpnEnvironment()
     }
 
     private fun observeBranding() {
@@ -333,6 +350,7 @@ class SettingsViewModel @Inject constructor(
                 settingsRepository.saveBackendUrl(url)
                 _validationState.value = ValidationState.SUCCESS
                 loadBackendInfo()
+                connectivityMonitor.checkNow(allowAutoVpn = false, resetCooldown = true)
             } else {
                 // If invalid, report an error and do not save
                 _validationState.value = ValidationState.ERROR
@@ -392,6 +410,40 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.saveLayoutMode(layoutMode)
         }
+    }
+
+    fun saveVpnConfig(config: VpnConfig) {
+        viewModelScope.launch {
+            settingsRepository.saveVpnConfig(config)
+            connectivityMonitor.refreshVpnEnvironment()
+            userMessage.emit(context.getString(R.string.settings_vpn_saved_message))
+        }
+    }
+
+    fun testVpnConnect(config: VpnConfig) {
+        viewModelScope.launch {
+            settingsRepository.saveVpnConfig(config)
+            connectivityMonitor.activateVpnManually(config)
+        }
+    }
+
+    fun testVpnDisconnect(config: VpnConfig) {
+        viewModelScope.launch {
+            settingsRepository.saveVpnConfig(config)
+            connectivityMonitor.deactivateVpnManually(config)
+        }
+    }
+
+    fun refreshVpnEnvironment() {
+        connectivityMonitor.refreshVpnEnvironment()
+    }
+
+    fun openVpnApp(provider: VpnProvider) {
+        vpnController.openVpnApp(provider)
+    }
+
+    fun openAppPermissionSettings() {
+        vpnController.openAppPermissionSettings()
     }
 }
 

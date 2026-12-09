@@ -32,6 +32,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Colorize
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,6 +44,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -53,6 +56,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -67,10 +71,15 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.github.skydoves.colorpicker.compose.BrightnessSlider
 import com.github.skydoves.colorpicker.compose.HsvColorPicker
@@ -82,6 +91,10 @@ import org.friesoft.porturl.data.model.ColorSource
 import org.friesoft.porturl.data.model.CustomColors
 import org.friesoft.porturl.data.model.ThemeMode
 import org.friesoft.porturl.data.model.UserPreferences
+import org.friesoft.porturl.data.model.VpnConfig
+import org.friesoft.porturl.data.model.VpnProvider
+import org.friesoft.porturl.data.network.VpnController
+import org.friesoft.porturl.data.network.VpnEnvironmentStatus
 import org.friesoft.porturl.data.repository.TelemetryInfo
 import org.friesoft.porturl.ui.components.PortUrlTopAppBar
 import org.friesoft.porturl.ui.navigation.Navigator
@@ -99,6 +112,8 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val userPreferences by viewModel.userPreferences.collectAsStateWithLifecycle()
+    val vpnConfig by viewModel.vpnConfig.collectAsStateWithLifecycle()
+    val vpnEnvironment by viewModel.vpnEnvironment.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val validationState by viewModel.validationState.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingState.collectAsStateWithLifecycle()
@@ -107,8 +122,21 @@ fun SettingsScreen(
         initialValue = org.friesoft.porturl.data.repository.SettingsRepository.DEFAULT_BACKEND_URL
     )
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showRestartDialog by remember { mutableStateOf(false) }
     var showImportWarning by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshVpnEnvironment()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     // File picker for import
     val importLauncher = rememberLauncherForActivityResult(
@@ -244,6 +272,20 @@ fun SettingsScreen(
                     item {
                         SettingsSection {
                             ServerSettings(viewModel = viewModel)
+                        }
+                    }
+                    item {
+                        SettingsSection {
+                            VpnSettings(
+                                vpnConfig = vpnConfig,
+                                vpnEnvironment = vpnEnvironment,
+                                onSaveVpnConfig = { viewModel.saveVpnConfig(it) },
+                                onTestConnect = { viewModel.testVpnConnect(it) },
+                                onTestDisconnect = { viewModel.testVpnDisconnect(it) },
+                                onRefreshEnvironment = { viewModel.refreshVpnEnvironment() },
+                                onOpenVpnApp = { viewModel.openVpnApp(it) },
+                                onOpenAppSettings = { viewModel.openAppPermissionSettings() }
+                            )
                         }
                     }
                     item {
@@ -992,3 +1034,348 @@ private fun AdminOperations(
         }
     }
 }
+
+@Composable
+private fun VpnSettings(
+    vpnConfig: VpnConfig,
+    vpnEnvironment: VpnEnvironmentStatus,
+    onSaveVpnConfig: (VpnConfig) -> Unit,
+    onTestConnect: (VpnConfig) -> Unit,
+    onTestDisconnect: (VpnConfig) -> Unit,
+    onRefreshEnvironment: () -> Unit,
+    onOpenVpnApp: (VpnProvider) -> Unit,
+    onOpenAppSettings: () -> Unit
+) {
+    var provider by remember(vpnConfig) { mutableStateOf(vpnConfig.provider) }
+    var tunnelName by remember(vpnConfig) { mutableStateOf(vpnConfig.tunnelName) }
+    var wgTunnelKey by remember(vpnConfig) { mutableStateOf(vpnConfig.wgTunnelKey) }
+    var autoConnect by remember(vpnConfig) { mutableStateOf(vpnConfig.autoConnect) }
+    var showKey by remember { mutableStateOf(false) }
+
+    val draftConfig = remember(provider, tunnelName, wgTunnelKey, autoConnect) {
+        VpnConfig(
+            provider = provider,
+            tunnelName = tunnelName,
+            wgTunnelKey = wgTunnelKey,
+            autoConnect = autoConnect
+        ).normalized()
+    }
+    val hasChanges = draftConfig != vpnConfig.normalized()
+
+    val wireGuardPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        onRefreshEnvironment()
+    }
+
+    Column {
+        SectionTitle(stringResource(id = R.string.settings_vpn_title))
+        Text(
+            text = stringResource(id = R.string.settings_vpn_description),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Provider: Disabled
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .clickable {
+                    provider = VpnProvider.NONE
+                    if (vpnConfig.provider != VpnProvider.NONE) {
+                        onSaveVpnConfig(draftConfig.copy(provider = VpnProvider.NONE))
+                    }
+                }
+                .padding(vertical = 4.dp)
+        ) {
+            RadioButton(
+                selected = provider == VpnProvider.NONE,
+                onClick = {
+                    provider = VpnProvider.NONE
+                    if (vpnConfig.provider != VpnProvider.NONE) {
+                        onSaveVpnConfig(draftConfig.copy(provider = VpnProvider.NONE))
+                    }
+                }
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(text = stringResource(id = R.string.settings_vpn_provider_none))
+        }
+
+        // Provider: Official WireGuard
+        VpnProviderOptionRow(
+            label = stringResource(id = R.string.settings_vpn_provider_wireguard),
+            selected = provider == VpnProvider.WIREGUARD,
+            isInstalled = vpnEnvironment.isWireGuardInstalled,
+            onSelect = { provider = VpnProvider.WIREGUARD }
+        )
+
+        if (provider == VpnProvider.WIREGUARD) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, top = 6.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = tunnelName,
+                    onValueChange = { tunnelName = it },
+                    label = { Text(stringResource(id = R.string.settings_vpn_tunnel_name_label)) },
+                    placeholder = { Text(stringResource(id = R.string.settings_vpn_tunnel_name_placeholder)) },
+                    supportingText = { Text(stringResource(id = R.string.settings_vpn_tunnel_name_hint_wireguard)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // WireGuard permission status & action
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (vpnEnvironment.isWireGuardPermissionGranted) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        }
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                id = if (vpnEnvironment.isWireGuardPermissionGranted) {
+                                    R.string.settings_vpn_wireguard_permission_granted
+                                } else {
+                                    R.string.settings_vpn_wireguard_permission_missing
+                                }
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        if (!vpnEnvironment.isWireGuardPermissionGranted) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (vpnEnvironment.isWireGuardPermissionDefined) {
+                                    TextButton(
+                                        onClick = {
+                                            wireGuardPermissionLauncher.launch(
+                                                VpnController.WIREGUARD_PERMISSION_CONTROL_TUNNELS
+                                            )
+                                        }
+                                    ) {
+                                        Text(stringResource(id = R.string.settings_vpn_wireguard_permission_button))
+                                    }
+                                }
+                                TextButton(onClick = onOpenAppSettings) {
+                                    Text(stringResource(id = R.string.settings_vpn_open_app_settings))
+                                }
+                            }
+                        }
+                        Text(
+                            text = stringResource(id = R.string.settings_vpn_wireguard_remote_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (vpnEnvironment.isWireGuardInstalled) {
+                            TextButton(onClick = { onOpenVpnApp(VpnProvider.WIREGUARD) }) {
+                                Text(stringResource(id = R.string.settings_vpn_open_wireguard))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Provider: WG Tunnel
+        VpnProviderOptionRow(
+            label = stringResource(id = R.string.settings_vpn_provider_wg_tunnel),
+            selected = provider == VpnProvider.WG_TUNNEL,
+            isInstalled = vpnEnvironment.isWgTunnelInstalled,
+            onSelect = { provider = VpnProvider.WG_TUNNEL }
+        )
+
+        if (provider == VpnProvider.WG_TUNNEL) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, top = 6.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedTextField(
+                    value = tunnelName,
+                    onValueChange = { tunnelName = it },
+                    label = { Text(stringResource(id = R.string.settings_vpn_tunnel_name_optional_label)) },
+                    placeholder = { Text(stringResource(id = R.string.settings_vpn_tunnel_name_placeholder)) },
+                    supportingText = { Text(stringResource(id = R.string.settings_vpn_tunnel_name_hint_wg_tunnel)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = wgTunnelKey,
+                    onValueChange = { wgTunnelKey = it },
+                    label = { Text(stringResource(id = R.string.settings_vpn_wg_tunnel_key_label)) },
+                    supportingText = { Text(stringResource(id = R.string.settings_vpn_wg_tunnel_key_hint)) },
+                    singleLine = true,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(
+                                imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = stringResource(id = R.string.settings_vpn_toggle_key_visibility)
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = stringResource(id = R.string.settings_vpn_wg_tunnel_remote_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        if (vpnEnvironment.isWgTunnelInstalled) {
+                            TextButton(onClick = { onOpenVpnApp(VpnProvider.WG_TUNNEL) }) {
+                                Text(stringResource(id = R.string.settings_vpn_open_wg_tunnel))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (provider != VpnProvider.NONE) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { autoConnect = !autoConnect }
+                    .padding(vertical = 8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(text = stringResource(id = R.string.settings_vpn_auto_connect_label))
+                    Text(
+                        text = stringResource(id = R.string.settings_vpn_auto_connect_hint),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = autoConnect,
+                    onCheckedChange = { autoConnect = it }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            Button(
+                onClick = { onSaveVpnConfig(draftConfig) },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = hasChanges
+            ) {
+                Text(stringResource(id = R.string.settings_vpn_save_button))
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { onTestConnect(draftConfig) },
+                    enabled = draftConfig.isConfigured,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = stringResource(id = R.string.settings_vpn_test_connect),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = { onTestDisconnect(draftConfig) },
+                    enabled = draftConfig.isConfigured,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = stringResource(id = R.string.settings_vpn_test_disconnect),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VpnProviderOptionRow(
+    label: String,
+    selected: Boolean,
+    isInstalled: Boolean,
+    onSelect: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onSelect)
+            .padding(vertical = 4.dp)
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = onSelect
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f)
+        )
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = if (isInstalled) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerHighest
+            }
+        ) {
+            Text(
+                text = stringResource(
+                    id = if (isInstalled) {
+                        R.string.settings_vpn_app_installed
+                    } else {
+                        R.string.settings_vpn_app_not_installed
+                    }
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isInstalled) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+        }
+    }
+}
+

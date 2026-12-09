@@ -110,6 +110,23 @@ object AppModule {
             .build()
     }
 
+    // --- CLIENT FOR SHORT-TIMEOUT REACHABILITY PROBES ---
+    @Singleton
+    @Provides
+    @Named("probe_client")
+    fun provideProbeOkHttpClient(
+        @ApplicationContext context: Context
+    ): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(5, java.util.concurrent.TimeUnit.SECONDS)
+        if (BuildConfig.DEBUG) {
+            SslUtils.applySelfSignedTrust(context, builder)
+        }
+        return builder.build()
+    }
+
     // --- CLIENT FOR UNAUTHENTICATED CALLS (e.g., fetching config) ---
     @Singleton
     @Provides

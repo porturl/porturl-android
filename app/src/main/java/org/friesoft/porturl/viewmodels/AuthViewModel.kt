@@ -7,9 +7,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import net.openid.appauth.AuthState
 import org.friesoft.porturl.R
@@ -57,6 +59,20 @@ class AuthViewModel @Inject constructor(
 
     private val _isBackendUrlValid = MutableStateFlow(false)
     val isBackendUrlValid = _isBackendUrlValid.asStateFlow()
+
+    val backendUrl: StateFlow<String> = settingsRepository.backendUrl
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = SettingsRepository.DEFAULT_BACKEND_URL
+        )
+
+    val isBackendUrlConfigured: StateFlow<Boolean?> = settingsRepository.isBackendUrlConfigured
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = null
+        )
 
     init {
         viewModelScope.launch {
@@ -151,6 +167,17 @@ class AuthViewModel @Inject constructor(
             val url = settingsRepository.backendUrl.first()
             _isBackendUrlValid.value = configRepository.validateBackendUrl(url)
             if (_authState.value.isAuthorized) {
+                fetchCurrentUser()
+                checkIsAdminInternal()
+            }
+        }
+    }
+
+    fun onBackendRecovered() {
+        viewModelScope.launch {
+            _isBackendUrlValid.value = true
+            _loginError.value = null
+            if (_authState.value.isAuthorized && _currentUser.value == null) {
                 fetchCurrentUser()
                 checkIsAdminInternal()
             }

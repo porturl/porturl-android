@@ -30,11 +30,17 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.unit.IntOffset
 
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.friesoft.porturl.ui.components.BackendStatusSheet
 import org.friesoft.porturl.ui.utils.isLocalNetworkPermissionGranted
 import org.friesoft.porturl.ui.utils.rememberLocalNetworkPermissionRequester
+import org.friesoft.porturl.viewmodels.ConnectivityViewModel
 
 /**
  * The main navigation component for the application.
@@ -43,20 +49,40 @@ import org.friesoft.porturl.ui.utils.rememberLocalNetworkPermissionRequester
 @Composable
 fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
     val authViewModel: AuthViewModel = hiltViewModel()
+    val connectivityViewModel: ConnectivityViewModel = hiltViewModel()
     val authState by authViewModel.authState.collectAsStateWithLifecycle()
 
     val showSessionExpiredDialog by authViewModel.showSessionExpiredDialog.collectAsStateWithLifecycle()
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
     val isAdmin by authViewModel.isAdmin.collectAsStateWithLifecycle()
+    val backendStatus by connectivityViewModel.status.collectAsStateWithLifecycle()
+    val vpnConfig by connectivityViewModel.vpnConfig.collectAsStateWithLifecycle()
+    val vpnEnvironment by connectivityViewModel.vpnEnvironment.collectAsStateWithLifecycle()
     val backendUrl by hiltViewModel<org.friesoft.porturl.viewmodels.SettingsViewModel>().backendUrl.collectAsStateWithLifecycle(
         initialValue = org.friesoft.porturl.data.repository.SettingsRepository.DEFAULT_BACKEND_URL
     )
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> connectivityViewModel.onForeground()
+                Lifecycle.Event.ON_STOP -> connectivityViewModel.onBackground()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val context = LocalContext.current
     var hasRequestedLocalNetwork by rememberSaveable { mutableStateOf(false) }
     val requestLocalNetworkPermission = rememberLocalNetworkPermissionRequester { granted ->
         if (granted) {
             authViewModel.onLocalNetworkPermissionGranted()
+            connectivityViewModel.retryNow(allowAutoVpn = true)
         }
     }
 
@@ -99,9 +125,20 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
         val searchQuery by sharedViewModel.searchQuery.collectAsStateWithLifecycle()
         val activeAppDetailId by sharedViewModel.activeAppDetailId.collectAsStateWithLifecycle()
         val activeCategoryDetailId by sharedViewModel.activeCategoryDetailId.collectAsStateWithLifecycle()
+        var showBackendStatusSheet by remember { mutableStateOf(false) }
 
         LaunchedEffect(backendUrl, authState.isAuthorized) {
             settingsViewModel.refreshBackendInfo()
+        }
+
+        LaunchedEffect(Unit) {
+            connectivityViewModel.backendRecoveredEvents.collect {
+                authViewModel.onBackendRecovered()
+                settingsViewModel.refreshBackendInfo()
+                if (authState.isAuthorized) {
+                    sharedViewModel.triggerRefreshAppList()
+                }
+            }
         }
 
         // Initial Auth Check and Redirection
@@ -122,6 +159,27 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
             }
         }
 
+        if (showBackendStatusSheet) {
+            BackendStatusSheet(
+                status = backendStatus,
+                vpnConfig = vpnConfig,
+                vpnEnvironment = vpnEnvironment,
+                showOpenSettingsButton = navigationState.topLevelRoute != Routes.Settings,
+                onDismiss = { showBackendStatusSheet = false },
+                onRetry = { connectivityViewModel.retryNow(allowAutoVpn = false) },
+                onConnectVpn = { connectivityViewModel.activateVpn() },
+                onDisconnectVpn = { connectivityViewModel.deactivateVpn() },
+                onOpenSettings = { navigator.navigate(Routes.Settings) },
+                onOpenVpnApp = { provider -> connectivityViewModel.openVpnApp(provider) },
+                onOpenAppSettings = { connectivityViewModel.openAppPermissionSettings() },
+                onRefreshEnvironment = { connectivityViewModel.refreshVpnEnvironment() },
+                onLocalNetworkPermissionGranted = {
+                    authViewModel.onLocalNetworkPermissionGranted()
+                    connectivityViewModel.retryNow(allowAutoVpn = false)
+                }
+            )
+        }
+
         org.friesoft.porturl.ui.components.AdaptiveNavigationShell(
             windowSizeClass = windowSizeClass,
             currentRoute = navigationState.topLevelRoute,
@@ -138,11 +196,27 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
             onRefresh = { sharedViewModel.triggerRefreshAppList() },
             onAddApp = { sharedViewModel.openAppDetail(-1) },
             onAddCategory = { sharedViewModel.openCategoryDetail(-1) },
-            isModalOpen = activeAppDetailId != null || activeCategoryDetailId != null
+            isModalOpen = activeAppDetailId != null || activeCategoryDetailId != null,
+            backendStatus = backendStatus,
+            onBackendStatusClick = {
+                connectivityViewModel.refreshVpnEnvironment()
+                showBackendStatusSheet = true
+            }
         ) { onAppListInteraction ->
             val entryProvider = entryProvider {
                 entry<Routes.Login> {
-                    LoginScreen(navigator, authViewModel = authViewModel)
+                    LoginScreen(
+                        navigator = navigator,
+                        authViewModel = authViewModel,
+                        backendStatus = backendStatus,
+                        vpnConfig = vpnConfig,
+                        onBackendStatusClick = {
+                            connectivityViewModel.refreshVpnEnvironment()
+                            showBackendStatusSheet = true
+                        },
+                        onActivateVpn = { connectivityViewModel.activateVpn() },
+                        onRetryBackendCheck = { connectivityViewModel.retryNow(allowAutoVpn = false) }
+                    )
                 }
                 entry<Routes.Settings> {
                     SettingsScreen(navigator)

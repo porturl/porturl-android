@@ -110,6 +110,8 @@ fun AdaptiveNavigationShell(
     onAddCategory: () -> Unit,
     isModalOpen: Boolean = false,
     onAppListInteraction: () -> Unit = {},
+    backendStatus: org.friesoft.porturl.data.network.BackendStatus = org.friesoft.porturl.data.network.BackendStatus(),
+    onBackendStatusClick: () -> Unit = {},
     content: @Composable (() -> Unit) -> Unit
 ) {
     val showNavigation = currentRoute != Routes.Login
@@ -295,7 +297,7 @@ fun AdaptiveNavigationShell(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             // Menu
-                            Box(modifier = Modifier.weight(0.12f), contentAlignment = Alignment.Center) {
+                            Box(modifier = Modifier.width(48.dp), contentAlignment = Alignment.Center) {
                                 IconButton(
                                     onClick = { scope.launch { drawerState.open() } },
                                     enabled = !isModalOpen
@@ -309,7 +311,11 @@ fun AdaptiveNavigationShell(
                             }
 
                             // Search Bar
-                            Box(modifier = Modifier.weight(0.76f).padding(vertical = 6.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                            ) {
                                 if (currentRoute == Routes.AppList) {
                                     OutlinedTextField(
                                         value = searchQuery,
@@ -393,8 +399,16 @@ fun AdaptiveNavigationShell(
                                 }
                             }
 
+                            // Backend Reachability Status Indicator
+                            BackendStatusIndicatorButton(
+                                status = backendStatus,
+                                onClick = onBackendStatusClick,
+                                enabled = !isModalOpen,
+                                modifier = Modifier.width(44.dp)
+                            )
+
                             // Home
-                            Box(modifier = Modifier.weight(0.12f), contentAlignment = Alignment.Center) {
+                            Box(modifier = Modifier.width(48.dp), contentAlignment = Alignment.Center) {
                                 destinations.find { it.route == Routes.AppList }?.let { item ->
                                     val selected = isRouteSelected(currentRoute, item.route)
                                     IconButton(

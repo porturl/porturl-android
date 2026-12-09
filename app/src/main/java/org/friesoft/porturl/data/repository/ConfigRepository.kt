@@ -66,7 +66,9 @@ interface ConfigService {
 @Singleton
 class ConfigRepository @Inject constructor(
     // It's important this Retrofit instance does NOT have the AuthInterceptor
-    @param:Named("unauthenticated_retrofit") private val retrofit: Retrofit
+    @param:Named("unauthenticated_retrofit") private val retrofit: Retrofit,
+    @param:Named("probe_client") private val probeOkHttpClient: OkHttpClient,
+    private val json: Json
 ) {
     // Lazy create the service
     private val configService: ConfigService by lazy {
@@ -91,35 +93,55 @@ class ConfigRepository @Inject constructor(
     }
 
     /**
+     * Probes the given backend URL by requesting `/actuator/info` with a short timeout,
+     * returning the parsed [AppConfig] and latency or a classified failure reason.
+     */
+    suspend fun probeBackend(url: String): org.friesoft.porturl.data.network.BackendProbeResult {
+        val startNs = System.nanoTime()
+        return try {
+            val trimmed = url.trim()
+            if (trimmed.isEmpty()) {
+                return org.friesoft.porturl.data.network.BackendProbeResult.Failure(
+                    reason = org.friesoft.porturl.data.network.UnreachableReason.INVALID_URL,
+                    detail = "Empty URL",
+                    latencyMs = 0L
+                )
+            }
+            val normalizedUrl = if (trimmed.endsWith("/")) trimmed else "$trimmed/"
+            val contentType = "application/json".toMediaType()
+            val tempRetrofit = Retrofit.Builder()
+                .baseUrl(normalizedUrl)
+                .client(probeOkHttpClient)
+                .addConverterFactory(json.asConverterFactory(contentType))
+                .build()
+
+            val tempService = tempRetrofit.create(ConfigService::class.java)
+            val config = tempService.getAppConfig()
+            val latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs).coerceAtLeast(1L)
+            org.friesoft.porturl.data.network.BackendProbeResult.Success(
+                config = config,
+                latencyMs = latencyMs
+            )
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            val latencyMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs).coerceAtLeast(0L)
+            val (reason, detail) = org.friesoft.porturl.data.network.classifyProbeException(e)
+            Log.w("ConfigRepository", "Probe failed for URL: $url ($reason: $detail)", e)
+            org.friesoft.porturl.data.network.BackendProbeResult.Failure(
+                reason = reason,
+                detail = detail,
+                latencyMs = latencyMs
+            )
+        }
+    }
+
+    /**
      * Validates a given backend URL by attempting to connect and fetch the /actuator/info endpoint.
      *
      * @param url The base URL of the backend to validate.
      * @return True if the connection is successful, false otherwise.
      */
     suspend fun validateBackendUrl(url: String): Boolean {
-        return try {
-            // Create a temporary, unauthenticated client with a short timeout for this check.
-            val tempOkHttpClient = OkHttpClient.Builder()
-                .connectTimeout(5, TimeUnit.SECONDS)
-                .readTimeout(5, TimeUnit.SECONDS)
-                .build()
-
-            val normalizedUrl = url.trim().let { if (it.endsWith("/")) it else "$it/" }
-            val contentType = "application/json".toMediaType()
-            val json = Json { ignoreUnknownKeys = true }
-            val tempRetrofit = Retrofit.Builder()
-                .baseUrl(normalizedUrl)
-                .client(tempOkHttpClient)
-                .addConverterFactory(json.asConverterFactory(contentType))
-                .build()
-
-            val tempService = tempRetrofit.create(ConfigService::class.java)
-            // We just need to see if the call succeeds. The response is not used.
-            tempService.getAppConfig()
-            true
-        } catch (e: Exception) {
-            Log.w("ConfigRepository", "Validation failed for URL: $url", e)
-            false
-        }
+        return probeBackend(url) is org.friesoft.porturl.data.network.BackendProbeResult.Success
     }
 }
