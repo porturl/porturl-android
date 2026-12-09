@@ -103,6 +103,9 @@ fun SettingsScreen(
     val validationState by viewModel.validationState.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingState.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val backendUrl by viewModel.backendUrl.collectAsStateWithLifecycle(
+        initialValue = org.friesoft.porturl.data.repository.SettingsRepository.DEFAULT_BACKEND_URL
+    )
     val context = LocalContext.current
     var showRestartDialog by remember { mutableStateOf(false) }
     var showImportWarning by remember { mutableStateOf(false) }
@@ -292,6 +295,31 @@ fun SettingsScreen(
                     if (isAdmin) {
                         item {
                             SettingsSection {
+                                BrandingSettingsSection(
+                                    branding = settingsState.branding,
+                                    backendUrl = backendUrl,
+                                    isSaving = settingsState.isSavingBranding,
+                                    isUploadingLogo = settingsState.isUploadingBrandingLogo,
+                                    iconCatalogResults = settingsState.brandingIconCatalogResults,
+                                    isSearchingIcons = settingsState.isSearchingBrandingIcons,
+                                    onSearchIcons = { viewModel.searchBrandingIcons(it) },
+                                    onUploadLogo = { uri, onUploaded ->
+                                        viewModel.uploadBrandingLogo(uri, onUploaded)
+                                    },
+                                    onFetchCatalogIcon = { entry, onFetched ->
+                                        viewModel.fetchBrandingCatalogIcon(entry, onFetched)
+                                    },
+                                    onSaveBranding = { request, onSaved ->
+                                        viewModel.saveBranding(request, onSaved)
+                                    },
+                                    onResetBranding = { onReset ->
+                                        viewModel.resetBranding(onReset)
+                                    }
+                                )
+                            }
+                        }
+                        item {
+                            SettingsSection {
                                 AdminOperations(
                                     onExportClick = { exportLauncher.launch("porturl_export.yaml") },
                                     onImportClick = { showImportWarning = true }
@@ -364,7 +392,7 @@ private fun SettingsSection(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun SectionTitle(title: String) {
+internal fun SectionTitle(title: String) {
     Text(
         text = title,
         style = MaterialTheme.typography.titleMedium,
@@ -442,7 +470,7 @@ private fun ThemeSettings(
 }
 
 @Composable
-private fun paletteDisplayName(paletteId: String): String = when (paletteId) {
+internal fun paletteDisplayName(paletteId: String): String = when (paletteId) {
     "Default" -> stringResource(id = R.string.palette_default)
     "Ocean" -> stringResource(id = R.string.palette_ocean)
     "Forest" -> stringResource(id = R.string.palette_forest)

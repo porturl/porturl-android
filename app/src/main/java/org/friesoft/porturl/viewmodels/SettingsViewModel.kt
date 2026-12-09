@@ -1,10 +1,13 @@
 package org.friesoft.porturl.viewmodels
 
 import android.content.Context
+import android.net.Uri
 import dagger.hilt.android.qualifiers.ApplicationContext
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -17,15 +20,22 @@ import org.friesoft.porturl.AppLocaleManager
 import org.friesoft.porturl.Language
 import org.friesoft.porturl.R
 import org.friesoft.porturl.appLanguages
+import org.friesoft.porturl.client.model.Branding
+import org.friesoft.porturl.client.model.BrandingUpdateRequest
+import org.friesoft.porturl.client.model.IconCatalogEntry
 import org.friesoft.porturl.data.model.ColorSource
 import org.friesoft.porturl.data.model.CustomColors
 import org.friesoft.porturl.data.model.ThemeMode
 import org.friesoft.porturl.data.model.UserPreferences
-import org.friesoft.porturl.data.repository.TelemetryInfo
-import org.friesoft.porturl.data.repository.ConfigRepository
-import org.friesoft.porturl.data.repository.SettingsRepository
-import org.friesoft.porturl.data.repository.UserRepository
 import org.friesoft.porturl.data.repository.AdminRepository
+import org.friesoft.porturl.data.repository.BrandingInfo
+import org.friesoft.porturl.data.repository.BrandingRepository
+import org.friesoft.porturl.data.repository.ConfigRepository
+import org.friesoft.porturl.data.repository.ImageRepository
+import org.friesoft.porturl.data.repository.SettingsRepository
+import org.friesoft.porturl.data.repository.TelemetryInfo
+import org.friesoft.porturl.data.repository.UserRepository
+import org.friesoft.porturl.data.repository.toBrandingInfo
 import com.fasterxml.jackson.module.kotlin.readValue
 import javax.inject.Inject
 
@@ -45,6 +55,8 @@ enum class ValidationState {
 class SettingsViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val configRepository: ConfigRepository,
+    private val brandingRepository: BrandingRepository,
+    private val imageRepository: ImageRepository,
     private val userRepository: UserRepository,
     private val adminRepository: AdminRepository,
     private val appLocaleManager: AppLocaleManager,
@@ -80,11 +92,27 @@ class SettingsViewModel @Inject constructor(
     private val _settingState = MutableStateFlow(SettingState())
     val settingState: StateFlow<SettingState> = _settingState.asStateFlow()
 
+    private var iconSearchJob: Job? = null
+
     init {
+        observeBranding()
         loadInitialLanguage()
         loadBackendInfo()
         checkAdminStatus()
         loadAppVersion()
+    }
+
+    private fun observeBranding() {
+        viewModelScope.launch {
+            brandingRepository.branding.collect { branding ->
+                if (branding != null) {
+                    _settingState.value = _settingState.value.copy(
+                        branding = branding,
+                        brandingInfo = branding.toBrandingInfo()
+                    )
+                }
+            }
+        }
     }
 
     private fun loadAppVersion() {
@@ -141,6 +169,7 @@ class SettingsViewModel @Inject constructor(
                 android.util.Log.d("SettingsViewModel", "YAML parsed successfully. Apps: ${data.applications?.size}, Categories: ${data.categories?.size}")
                 adminRepository.importData(data)
                 android.util.Log.d("SettingsViewModel", "Import finished successfully")
+                brandingRepository.refreshBranding()
                 userMessage.emit(context.getString(R.string.settings_admin_import_success))
             } catch (e: Exception) {
                 android.util.Log.e("SettingsViewModel", "Error importing data", e)
@@ -165,10 +194,11 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 val config = configRepository.getAppConfig()
+                brandingRepository.seedFromAppConfig(config.branding)
                 _settingState.value = _settingState.value.copy(
                     telemetryInfo = config.telemetry,
                     backendVersion = config.build?.version,
-                    brandingInfo = config.branding
+                    brandingInfo = brandingRepository.branding.value?.toBrandingInfo() ?: config.branding
                 )
                 // Sync with local settings if we got a valid status
                 config.telemetry?.let {
@@ -176,6 +206,109 @@ class SettingsViewModel @Inject constructor(
                 }
             } catch (e: Exception) {
                 android.util.Log.e("SettingsViewModel", "Failed to fetch backend info", e)
+            }
+            try {
+                brandingRepository.refreshBranding()
+            } catch (e: Exception) {
+                android.util.Log.e("SettingsViewModel", "Failed to refresh full branding", e)
+            }
+        }
+    }
+
+    fun searchBrandingIcons(query: String) {
+        iconSearchJob?.cancel()
+        iconSearchJob = viewModelScope.launch {
+            delay(200)
+            _settingState.value = _settingState.value.copy(isSearchingBrandingIcons = true)
+            try {
+                val results = imageRepository.searchIcons(query.trim().ifBlank { null }, limit = 48)
+                _settingState.value = _settingState.value.copy(
+                    brandingIconCatalogResults = results,
+                    isSearchingBrandingIcons = false
+                )
+            } catch (e: Exception) {
+                android.util.Log.e("SettingsViewModel", "Failed to search icons", e)
+                _settingState.value = _settingState.value.copy(
+                    brandingIconCatalogResults = emptyList(),
+                    isSearchingBrandingIcons = false
+                )
+            }
+        }
+    }
+
+    fun uploadBrandingLogo(uri: Uri, onUploaded: (filename: String) -> Unit) {
+        viewModelScope.launch {
+            _settingState.value = _settingState.value.copy(isUploadingBrandingLogo = true)
+            try {
+                val filename = imageRepository.uploadImage(uri)
+                if (!filename.isNullOrBlank()) {
+                    onUploaded(filename)
+                    userMessage.emit(context.getString(R.string.settings_branding_logo_uploaded))
+                } else {
+                    userMessage.emit(context.getString(R.string.settings_branding_logo_upload_failed))
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("SettingsViewModel", "Failed to upload branding logo", e)
+                userMessage.emit(context.getString(R.string.settings_branding_logo_upload_failed))
+            } finally {
+                _settingState.value = _settingState.value.copy(isUploadingBrandingLogo = false)
+            }
+        }
+    }
+
+    fun fetchBrandingCatalogIcon(entry: IconCatalogEntry, onFetched: (filename: String, previewUrl: String?) -> Unit) {
+        val reference = entry.reference ?: return
+        viewModelScope.launch {
+            _settingState.value = _settingState.value.copy(isUploadingBrandingLogo = true)
+            try {
+                val result = imageRepository.fetchIconFromCatalog(
+                    reference = reference,
+                    format = entry.format ?: "png"
+                )
+                val filename = result?.filename
+                if (!filename.isNullOrBlank()) {
+                    onFetched(filename, result.url ?: entry.previewUrl)
+                    userMessage.emit(context.getString(R.string.settings_branding_logo_uploaded))
+                } else {
+                    userMessage.emit(context.getString(R.string.settings_branding_logo_upload_failed))
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("SettingsViewModel", "Failed to fetch catalog icon", e)
+                userMessage.emit(context.getString(R.string.settings_branding_logo_upload_failed))
+            } finally {
+                _settingState.value = _settingState.value.copy(isUploadingBrandingLogo = false)
+            }
+        }
+    }
+
+    fun saveBranding(request: BrandingUpdateRequest, onSaved: () -> Unit = {}) {
+        viewModelScope.launch {
+            _settingState.value = _settingState.value.copy(isSavingBranding = true)
+            try {
+                brandingRepository.updateBranding(request)
+                onSaved()
+                userMessage.emit(context.getString(R.string.settings_branding_saved))
+            } catch (e: Exception) {
+                android.util.Log.e("SettingsViewModel", "Failed to save branding", e)
+                userMessage.emit(context.getString(R.string.settings_branding_save_failed))
+            } finally {
+                _settingState.value = _settingState.value.copy(isSavingBranding = false)
+            }
+        }
+    }
+
+    fun resetBranding(onReset: () -> Unit = {}) {
+        viewModelScope.launch {
+            _settingState.value = _settingState.value.copy(isSavingBranding = true)
+            try {
+                brandingRepository.resetBranding()
+                onReset()
+                userMessage.emit(context.getString(R.string.settings_branding_reset_success))
+            } catch (e: Exception) {
+                android.util.Log.e("SettingsViewModel", "Failed to reset branding", e)
+                userMessage.emit(context.getString(R.string.settings_branding_save_failed))
+            } finally {
+                _settingState.value = _settingState.value.copy(isSavingBranding = false)
             }
         }
     }
@@ -267,7 +400,12 @@ data class SettingState(
     val availableLanguages: List<Language> = emptyList(),
     val telemetryInfo: TelemetryInfo? = null,
     val backendVersion: String? = null,
-    val brandingInfo: org.friesoft.porturl.data.repository.BrandingInfo? = null,
+    val branding: Branding? = null,
+    val brandingInfo: BrandingInfo? = null,
+    val isSavingBranding: Boolean = false,
+    val isUploadingBrandingLogo: Boolean = false,
+    val brandingIconCatalogResults: List<IconCatalogEntry> = emptyList(),
+    val isSearchingBrandingIcons: Boolean = false,
     val appVersion: String = "",
     val isDebugBuild: Boolean = false,
     val isPlayStore: Boolean = false

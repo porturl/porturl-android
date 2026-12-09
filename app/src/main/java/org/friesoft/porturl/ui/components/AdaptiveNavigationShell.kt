@@ -552,7 +552,7 @@ private fun DrawerBrandingHeader(
 }
 
 @Composable
-private fun DefaultPortUrlLogo(size: androidx.compose.ui.unit.Dp) {
+internal fun DefaultPortUrlLogo(size: androidx.compose.ui.unit.Dp) {
     Box(
         modifier = Modifier
             .size(size)

@@ -39,6 +39,23 @@
     <string name="palette_monochrome">Monochrom</string>
     <string name="settings_color_locked_by_branding">Das Farbschema wird durch das Instanz-Branding vorgegeben und kann nicht überschrieben werden.</string>
     <string name="settings_color_use_brand_default">Branding-Standard verwenden</string>
+    <string name="settings_branding_title">Branding</string>
+    <string name="settings_branding_description">Instanznamen, Logo und Standard-Farbschema für alle Benutzer anpassen.</string>
+    <string name="settings_branding_name_label">Instanzname</string>
+    <string name="settings_branding_name_hint">Leer lassen für Standard („%s“).</string>
+    <string name="settings_branding_logo_label">Logo</string>
+    <string name="settings_branding_upload_logo">Logo hochladen</string>
+    <string name="settings_branding_use_default_icon">Standard-Icon verwenden</string>
+    <string name="settings_branding_color_scheme_label">Standard-Farbschema</string>
+    <string name="settings_branding_color_none">App-Standard (nicht festgelegt)</string>
+    <string name="settings_branding_allow_user_override">Benutzern erlauben, das Farbschema zu überschreiben</string>
+    <string name="settings_branding_allow_user_override_hint">Wenn deaktiviert, verwenden alle Benutzer das Farbschema des Instanz-Brandings.</string>
+    <string name="settings_branding_reset">Auf Standard zurücksetzen</string>
+    <string name="settings_branding_saved">Branding aktualisiert</string>
+    <string name="settings_branding_save_failed">Branding konnte nicht gespeichert werden</string>
+    <string name="settings_branding_reset_success">Branding auf Standard zurückgesetzt</string>
+    <string name="settings_branding_logo_uploaded">Logo hochgeladen</string>
+    <string name="settings_branding_logo_upload_failed">Logo konnte nicht hochgeladen werden</string>
 
     <!-- Languages -->
     <string name="language_system_default">Systemstandard</string>

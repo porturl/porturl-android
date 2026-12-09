@@ -39,6 +39,23 @@
     <string name="palette_monochrome">Monochrome</string>
     <string name="settings_color_locked_by_branding">Color theme is managed by the instance branding and cannot be overridden.</string>
     <string name="settings_color_use_brand_default">Use brand default</string>
+    <string name="settings_branding_title">Branding</string>
+    <string name="settings_branding_description">Customize the instance name, logo, and default color scheme for all users.</string>
+    <string name="settings_branding_name_label">Instance Name</string>
+    <string name="settings_branding_name_hint">Leave blank to use default (\"%s\").</string>
+    <string name="settings_branding_logo_label">Logo</string>
+    <string name="settings_branding_upload_logo">Upload Logo</string>
+    <string name="settings_branding_use_default_icon">Use Default Icon</string>
+    <string name="settings_branding_color_scheme_label">Default Color Scheme</string>
+    <string name="settings_branding_color_none">App Default (Unset)</string>
+    <string name="settings_branding_allow_user_override">Allow users to override color scheme</string>
+    <string name="settings_branding_allow_user_override_hint">When disabled, all users use the instance brand color scheme.</string>
+    <string name="settings_branding_reset">Reset to Defaults</string>
+    <string name="settings_branding_saved">Branding updated</string>
+    <string name="settings_branding_save_failed">Failed to save branding</string>
+    <string name="settings_branding_reset_success">Branding reset to defaults</string>
+    <string name="settings_branding_logo_uploaded">Logo uploaded</string>
+    <string name="settings_branding_logo_upload_failed">Failed to upload logo</string>
 
     <!-- Languages -->
     <string name="language_system_default">System default</string>

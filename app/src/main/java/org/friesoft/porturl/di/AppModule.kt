@@ -26,6 +26,7 @@ import org.friesoft.porturl.data.auth.SslUtils
 import retrofit2.Converter
 import java.lang.reflect.Type
 import org.friesoft.porturl.client.api.ApplicationApi
+import org.friesoft.porturl.client.api.BrandingApi
 import org.friesoft.porturl.client.api.CategoryApi
 import org.friesoft.porturl.client.api.ImageApi
 import org.friesoft.porturl.client.api.UserApi
@@ -220,6 +221,11 @@ object AppModule {
     @Provides
     fun provideAdminApi(@Named("admin_retrofit") retrofit: Retrofit): AdminApi =
         retrofit.create(AdminApi::class.java)
+
+    @Singleton
+    @Provides
+    fun provideBrandingApi(@Named("unauthenticated_retrofit") retrofit: Retrofit): BrandingApi =
+        retrofit.create(BrandingApi::class.java)
 
     @Provides
     @Singleton

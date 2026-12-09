@@ -673,7 +673,7 @@ private fun ImagePicker(
 }
 
 @Composable
-private fun IconCatalogDialog(
+internal fun IconCatalogDialog(
     initialQuery: String,
     results: List<IconCatalogEntry>,
     isSearching: Boolean,
