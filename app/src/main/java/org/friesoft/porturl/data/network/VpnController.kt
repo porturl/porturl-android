@@ -219,6 +219,7 @@ class VpnController @Inject constructor(
                 action = spec.action
                 component = ComponentName(spec.packageName, spec.receiverClass)
                 `package` = spec.packageName
+                addFlags(spec.flags)
                 spec.extras.forEach { (k, v) -> putExtra(k, v) }
             }
         }
@@ -229,5 +230,6 @@ data class VpnBroadcastSpec(
     val packageName: String,
     val receiverClass: String,
     val action: String,
-    val extras: Map<String, String>
+    val extras: Map<String, String>,
+    val flags: Int = Intent.FLAG_INCLUDE_STOPPED_PACKAGES
 )

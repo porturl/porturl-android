@@ -39,6 +39,7 @@ class VpnControllerTest {
         assertEquals(VpnController.WIREGUARD_RECEIVER_CLASS, upSpec.receiverClass)
         assertEquals(VpnController.WIREGUARD_ACTION_SET_TUNNEL_UP, upSpec.action)
         assertEquals(mapOf("tunnel" to "home-vpn"), upSpec.extras)
+        assertEquals(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES, upSpec.flags)
 
         val downSpec = VpnController.buildBroadcastSpec(valid, activate = false)
         assertNotNull(downSpec)
