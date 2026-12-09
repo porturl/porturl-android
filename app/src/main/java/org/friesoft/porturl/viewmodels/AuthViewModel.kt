@@ -19,6 +19,8 @@ import org.friesoft.porturl.client.model.User
 import org.friesoft.porturl.data.auth.AuthStateManager
 import org.friesoft.porturl.data.auth.AuthService
 import org.friesoft.porturl.data.auth.SessionExpiredNotifier
+import org.friesoft.porturl.data.network.BackendConnectivityMonitor
+import org.friesoft.porturl.data.network.ReachabilityState
 import org.friesoft.porturl.data.repository.ConfigRepository
 import org.friesoft.porturl.data.repository.SettingsRepository
 import org.friesoft.porturl.data.repository.UserRepository
@@ -36,7 +38,8 @@ class AuthViewModel @Inject constructor(
     private val settingsRepository: SettingsRepository,
     private val configRepository: ConfigRepository,
     private val userRepository: UserRepository,
-    private val imageRepository: ImageRepository
+    private val imageRepository: ImageRepository,
+    private val connectivityMonitor: BackendConnectivityMonitor
 ) : ViewModel() {
 
     private val _authState = MutableStateFlow(AuthState())
@@ -90,6 +93,23 @@ class AuthViewModel @Inject constructor(
             settingsRepository.backendUrl.collect { url ->
                 _loginError.value = null
                 _isBackendUrlValid.value = configRepository.validateBackendUrl(url)
+            }
+        }
+
+        viewModelScope.launch {
+            connectivityMonitor.status.collect { status ->
+                when (status.state) {
+                    ReachabilityState.REACHABLE -> {
+                        _isBackendUrlValid.value = true
+                        _loginError.value = null
+                    }
+                    ReachabilityState.UNREACHABLE,
+                    ReachabilityState.ACTIVATING_VPN -> {
+                        _isBackendUrlValid.value = false
+                    }
+                    ReachabilityState.UNKNOWN,
+                    ReachabilityState.CHECKING -> Unit
+                }
             }
         }
 

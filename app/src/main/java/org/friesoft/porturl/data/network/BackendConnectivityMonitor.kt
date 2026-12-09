@@ -105,8 +105,18 @@ class BackendConnectivityMonitor @Inject constructor(
             settingsRepository.vpnConfig
                 .distinctUntilChanged()
                 .collect { config ->
-                    currentVpnConfig.set(config)
+                    val previous = currentVpnConfig.getAndSet(config)
                     lastAutoVpnAttemptMs = null
+                    val becameAutoEnabled = config.autoConnect && config.isConfigured &&
+                        (!previous.autoConnect || !previous.isConfigured || previous != config)
+                    if (becameAutoEnabled &&
+                        isAppInForeground.get() &&
+                        _status.value.state != ReachabilityState.REACHABLE &&
+                        _status.value.state != ReachabilityState.ACTIVATING_VPN &&
+                        !_status.value.isVpnActive
+                    ) {
+                        checkNow(allowAutoVpn = true, resetCooldown = true)
+                    }
                 }
         }
     }
@@ -150,8 +160,11 @@ class BackendConnectivityMonitor @Inject constructor(
 
                 override fun onLost(network: Network) {
                     refreshNetworkSnapshot()
+                    lastAutoVpnAttemptMs = null
                     if (isAppInForeground.get() && _status.value.state != ReachabilityState.ACTIVATING_VPN) {
-                        scheduleDebouncedCheck(delayMs = 400L, allowAutoVpn = false)
+                        // If another transport (e.g. mobile data) is still active after losing Wi-Fi,
+                        // allow auto-VPN; if completely offline, shouldAutoActivateVpn skips VPN.
+                        scheduleDebouncedCheck(delayMs = 450L, allowAutoVpn = true)
                     }
                 }
             })
@@ -209,9 +222,42 @@ class BackendConnectivityMonitor @Inject constructor(
     }
 
     fun refreshVpnEnvironment() {
-        _vpnEnvironment.value = vpnController.getEnvironmentStatus()
+        val previousEnv = _vpnEnvironment.value
+        val newEnv = vpnController.getEnvironmentStatus()
+        _vpnEnvironment.value = newEnv
         _status.update {
             it.copy(isLocalNetworkPermissionGranted = isLocalNetworkPermissionGranted(context))
+        }
+        val wireGuardPermissionJustGranted = !previousEnv.isWireGuardPermissionGranted &&
+            newEnv.isWireGuardPermissionGranted
+        if (wireGuardPermissionJustGranted) {
+            lastAutoVpnAttemptMs = null
+            val config = currentVpnConfig.get()
+            if (isAppInForeground.get() &&
+                config.autoConnect &&
+                config.isConfigured &&
+                _status.value.state != ReachabilityState.REACHABLE &&
+                _status.value.state != ReachabilityState.ACTIVATING_VPN &&
+                !_status.value.isVpnActive
+            ) {
+                checkNow(allowAutoVpn = true, resetCooldown = true)
+            }
+        }
+    }
+
+    fun onVpnConfigSaved(config: VpnConfig) {
+        val normalized = config.normalized()
+        currentVpnConfig.set(normalized)
+        lastAutoVpnAttemptMs = null
+        refreshVpnEnvironment()
+        if (normalized.autoConnect &&
+            normalized.isConfigured &&
+            isAppInForeground.get() &&
+            _status.value.state != ReachabilityState.REACHABLE &&
+            _status.value.state != ReachabilityState.ACTIVATING_VPN &&
+            !_status.value.isVpnActive
+        ) {
+            checkNow(allowAutoVpn = true, resetCooldown = true)
         }
     }
 
@@ -220,6 +266,19 @@ class BackendConnectivityMonitor @Inject constructor(
             lastAutoVpnAttemptMs = null
         }
         scheduleDebouncedCheck(delayMs = 0L, allowAutoVpn = allowAutoVpn)
+    }
+
+    /**
+     * Triggers an immediate reachability probe (and auto-VPN activation if allowed),
+     * suspending until the probe finishes and returning whether the backend is reachable.
+     */
+    suspend fun checkNowAndAwait(allowAutoVpn: Boolean = true, resetCooldown: Boolean = false): Boolean {
+        if (resetCooldown) {
+            lastAutoVpnAttemptMs = null
+        }
+        val job = scheduleDebouncedCheck(delayMs = 0L, allowAutoVpn = allowAutoVpn)
+        job.join()
+        return _status.value.state == ReachabilityState.REACHABLE
     }
 
     fun activateVpnManually(overrideConfig: VpnConfig? = null) {
@@ -266,15 +325,15 @@ class BackendConnectivityMonitor @Inject constructor(
         }
     }
 
-    private fun scheduleDebouncedCheck(delayMs: Long, allowAutoVpn: Boolean) {
-        synchronized(probeLock) {
+    private fun scheduleDebouncedCheck(delayMs: Long, allowAutoVpn: Boolean): Job {
+        return synchronized(probeLock) {
             probeJob?.cancel()
-            probeJob = scope.launch {
+            scope.launch {
                 if (delayMs > 0L) {
                     delay(delayMs)
                 }
                 runProbe(allowAutoVpn = allowAutoVpn)
-            }
+            }.also { probeJob = it }
         }
     }
 

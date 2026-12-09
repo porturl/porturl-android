@@ -90,7 +90,13 @@ fun LoginScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val effectiveBackendUrl = backendStatus.backendUrl.ifBlank { configuredBackendUrl }
-    val isReachable = isBackendUrlValid || backendStatus.state == ReachabilityState.REACHABLE
+    val isReachable = when (backendStatus.state) {
+        ReachabilityState.REACHABLE -> true
+        ReachabilityState.UNREACHABLE,
+        ReachabilityState.ACTIVATING_VPN,
+        ReachabilityState.CHECKING -> false
+        ReachabilityState.UNKNOWN -> isBackendUrlValid
+    }
 
     // Create an ActivityResultLauncher to handle the result from the AppAuth activity.
     // When the Keycloak login flow completes, it returns to the app here.
@@ -119,10 +125,6 @@ fun LoginScreen(
             PortUrlTopAppBar(
                 title = { Text(stringResource(id = R.string.login_title)) },
                 actions = {
-                    org.friesoft.porturl.ui.components.BackendStatusIndicatorButton(
-                        status = backendStatus,
-                        onClick = onBackendStatusClick
-                    )
                     IconButton(onClick = { navigator.navigate(Routes.Settings) }) {
                         Icon(
                             imageVector = Icons.Filled.Settings,
@@ -190,9 +192,12 @@ fun LoginScreen(
                 }
             }
 
-            if (!isBackendUrlValid) {
-                val isActivatingVpn = backendStatus.state == ReachabilityState.ACTIVATING_VPN
-                val isUnconfigured = isBackendUrlConfigured == false
+            val isActivatingVpn = backendStatus.state == ReachabilityState.ACTIVATING_VPN
+            val isUnconfigured = isBackendUrlConfigured == false
+            val showUnavailableCard = !isReachable &&
+                (isActivatingVpn || isUnconfigured || backendStatus.state == ReachabilityState.UNREACHABLE)
+
+            if (showUnavailableCard) {
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -277,7 +282,7 @@ fun LoginScreen(
             Button(
                 onClick = { authViewModel.login(launcher) },
                 modifier = Modifier.fillMaxWidth(),
-                enabled = isBackendUrlValid
+                enabled = isReachable
             ) {
                 Text(stringResource(id = R.string.login_sso_button))
             }
@@ -302,14 +307,16 @@ private fun LoginBackendBadge(
         isReachable -> if (backendStatus.isVpnActive) Icons.Default.VpnLock else Icons.Default.CloudDone
         backendStatus.state == ReachabilityState.ACTIVATING_VPN -> Icons.Default.VpnKey
         isInProgress -> Icons.Default.CloudSync
-        else -> Icons.Default.CloudOff
+        backendStatus.state == ReachabilityState.UNREACHABLE -> Icons.Default.CloudOff
+        else -> Icons.Default.CloudQueue
     }
 
     val tint = when {
         unconfiguredAndOffline -> MaterialTheme.colorScheme.onSurfaceVariant
         isReachable -> LoginReachableGreen
         isInProgress -> LoginWorkingAmber
-        else -> MaterialTheme.colorScheme.error
+        backendStatus.state == ReachabilityState.UNREACHABLE -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Surface(
@@ -340,13 +347,19 @@ private fun LoginBackendBadge(
                 } else {
                     val labelRes = when {
                         isReachable -> R.string.login_connected_backend_label
+                        backendStatus.state == ReachabilityState.ACTIVATING_VPN -> R.string.backend_status_activating_vpn
                         isInProgress -> R.string.login_connecting_backend_label
-                        else -> R.string.login_unreachable_backend_label
+                        backendStatus.state == ReachabilityState.UNREACHABLE -> R.string.backend_status_unreachable
+                        else -> R.string.backend_status_unknown
                     }
                     Text(
                         text = stringResource(id = labelRes),
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (backendStatus.state == ReachabilityState.UNREACHABLE) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                     Text(
                         text = backendUrl,

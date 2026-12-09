@@ -339,6 +339,8 @@ fun ApplicationListScreen(
                 stringResource(R.string.reset_layout_success)
             UiNotice.SavedAsGlobalDefault ->
                 stringResource(R.string.save_as_default_success)
+            UiNotice.BackendUnreachable ->
+                stringResource(R.string.backend_status_unreachable)
         }
         LaunchedEffect(notice) {
             snackbarHostState.showSnackbar(message = message)

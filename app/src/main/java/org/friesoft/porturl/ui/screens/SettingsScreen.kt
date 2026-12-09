@@ -1264,12 +1264,19 @@ private fun VpnSettings(
 
         if (provider != VpnProvider.NONE) {
             Spacer(modifier = Modifier.height(4.dp))
+            val onAutoConnectToggle: (Boolean) -> Unit = { enabled ->
+                autoConnect = enabled
+                val updated = draftConfig.copy(autoConnect = enabled)
+                if (updated.isConfigured) {
+                    onSaveVpnConfig(updated)
+                }
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable { autoConnect = !autoConnect }
+                    .clickable { onAutoConnectToggle(!autoConnect) }
                     .padding(vertical = 8.dp)
             ) {
                 Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
@@ -1282,7 +1289,7 @@ private fun VpnSettings(
                 }
                 Switch(
                     checked = autoConnect,
-                    onCheckedChange = { autoConnect = it }
+                    onCheckedChange = onAutoConnectToggle
                 )
             }
 

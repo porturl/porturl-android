@@ -415,7 +415,7 @@ class SettingsViewModel @Inject constructor(
     fun saveVpnConfig(config: VpnConfig) {
         viewModelScope.launch {
             settingsRepository.saveVpnConfig(config)
-            connectivityMonitor.refreshVpnEnvironment()
+            connectivityMonitor.onVpnConfigSaved(config)
             userMessage.emit(context.getString(R.string.settings_vpn_saved_message))
         }
     }

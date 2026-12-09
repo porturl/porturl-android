@@ -17,6 +17,8 @@ import org.friesoft.porturl.client.model.CategoryReorderRequest
 import org.friesoft.porturl.client.model.MoveApplicationRequest
 import org.friesoft.porturl.client.model.UpdateCategorySortModeRequest
 import org.friesoft.porturl.data.auth.AuthService
+import org.friesoft.porturl.data.network.BackendConnectivityMonitor
+import org.friesoft.porturl.data.network.ReachabilityState
 import org.friesoft.porturl.data.repository.AdminRepository
 import org.friesoft.porturl.data.repository.ApplicationRepository
 import org.friesoft.porturl.data.repository.CategoryRepository
@@ -34,6 +36,7 @@ sealed class UiNotice {
     data class SortModeSwitchedToCustom(val categoryName: String) : UiNotice()
     object LayoutResetSuccess : UiNotice()
     object SavedAsGlobalDefault : UiNotice()
+    object BackendUnreachable : UiNotice()
 }
 
 /**
@@ -79,7 +82,8 @@ class ApplicationListViewModel @Inject constructor(
     private val applicationRepository: ApplicationRepository,
     private val categoryRepository: CategoryRepository,
     private val adminRepository: AdminRepository,
-    private val authService: AuthService
+    private val authService: AuthService,
+    private val connectivityMonitor: BackendConnectivityMonitor
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(ApplicationListState())
@@ -118,11 +122,25 @@ class ApplicationListViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshing = true, error = null) }
             try {
+                if (connectivityMonitor.status.value.state != ReachabilityState.REACHABLE) {
+                    val reachable = connectivityMonitor.checkNowAndAwait(
+                        allowAutoVpn = true,
+                        resetCooldown = true
+                    )
+                    if (!reachable) {
+                        _uiState.update { it.copy(notice = UiNotice.BackendUnreachable) }
+                        return@launch
+                    }
+                }
                 authService.forceTokenRefresh()
                 loadAllItemsFromRepositories()
             } catch (e: Exception) {
                 Log.e("AppListViewModel", "Failed to refresh data", e)
-                _uiState.update { it.copy(error = "Failed to refresh data: ${e.localizedMessage}") }
+                if (connectivityMonitor.status.value.state != ReachabilityState.REACHABLE) {
+                    _uiState.update { it.copy(notice = UiNotice.BackendUnreachable) }
+                } else {
+                    _uiState.update { it.copy(error = "Failed to refresh data: ${e.localizedMessage}") }
+                }
             } finally {
                 _uiState.update { it.copy(isRefreshing = false) }
             }
@@ -133,10 +151,18 @@ class ApplicationListViewModel @Inject constructor(
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             try {
+                if (connectivityMonitor.status.value.state == ReachabilityState.UNREACHABLE) {
+                    _uiState.update { it.copy(notice = UiNotice.BackendUnreachable) }
+                    return@launch
+                }
                 loadAllItemsFromRepositories()
             } catch (e: Exception) {
                 Log.e("AppListViewModel", "Failed to load data", e)
-                _uiState.update { it.copy(error = "Failed to load data: ${e.localizedMessage}") }
+                if (connectivityMonitor.status.value.state != ReachabilityState.REACHABLE) {
+                    _uiState.update { it.copy(notice = UiNotice.BackendUnreachable) }
+                } else {
+                    _uiState.update { it.copy(error = "Failed to load data: ${e.localizedMessage}") }
+                }
             } finally {
                 _uiState.update { it.copy(isLoading = false) }
             }

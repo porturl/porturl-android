@@ -64,29 +64,31 @@ class AuthInterceptor @Inject constructor(
         if (authState.isAuthorized) {
             val latch = CountDownLatch(1)
             var newRequest: okhttp3.Request? = null
+            var transientRefreshError: Throwable? = null
             val authService = AuthorizationService(context, appAuthConfiguration)
 
             try {
                 authState.performActionWithFreshTokens(authService) { accessToken, _, ex ->
                     try {
                         if (ex != null) {
-                            Log.e("AuthInterceptor", "Token refresh failed. Error: ${ex.error}, Description: ${ex.errorDescription}", ex)
-                            // Only notify session expired if it's an OIDC error, not a network timeout
-                            if (ex.error != net.openid.appauth.AuthorizationException.GeneralErrors.NETWORK_ERROR.error) {
+                            Log.e("AuthInterceptor", "Token refresh failed. Type: ${ex.type}, Code: ${ex.code}, Error: ${ex.error}, Description: ${ex.errorDescription}", ex)
+                            if (isSessionExpiredAuthError(ex)) {
                                 runBlocking {
                                     authStateManager.clearAuthState()
                                     sessionNotifier.notifySessionExpired()
                                 }
+                            } else {
+                                transientRefreshError = ex
                             }
                         } else if (accessToken != null) {
                             Log.d("AuthInterceptor", "Fresh token obtained: ${accessToken.take(10)}...")
                             newRequest = chain.request().newBuilder()
                                 .header("Authorization", "Bearer $accessToken")
                                 .build()
+                            authStateManager.replace(authState)
                         } else {
                             Log.w("AuthInterceptor", "No access token and no exception.")
                         }
-                        authStateManager.replace(authState)
                     } finally {
                         latch.countDown()
                     }
@@ -94,6 +96,10 @@ class AuthInterceptor @Inject constructor(
                 latch.await()
             } finally {
                 authService.dispose()
+            }
+
+            transientRefreshError?.let { error ->
+                throw java.io.IOException("Token refresh failed due to connectivity error", error)
             }
 
             newRequest?.let { request = it }
