@@ -74,8 +74,21 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.focus.focusTarget
 
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.platform.LocalFocusManager
+import coil.compose.SubcomposeAsyncImage
+import coil.request.ImageRequest
+import org.friesoft.porturl.data.repository.BrandingInfo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,6 +99,7 @@ fun AdaptiveNavigationShell(
     currentUser: User?,
     isAdmin: Boolean,
     backendUrl: String,
+    branding: BrandingInfo? = null,
     searchQuery: String,
     onSearchQueryChanged: (String) -> Unit,
     layoutMode: org.friesoft.porturl.data.model.LayoutMode = org.friesoft.porturl.data.model.LayoutMode.GRID,
@@ -178,6 +192,21 @@ fun AdaptiveNavigationShell(
                     unselectedTextColor = MaterialTheme.colorScheme.onSurface
                 )
                 Column(Modifier.fillMaxSize()) {
+                    // Branding header
+                    DrawerBrandingHeader(
+                        branding = branding,
+                        backendUrl = backendUrl,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            onNavigate(Routes.AppList)
+                        }
+                    )
+
+                    androidx.compose.material3.HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                    )
+
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -468,3 +497,82 @@ private fun isRouteSelected(currentRoute: NavKey, itemRoute: NavKey): Boolean {
 
     return false
 }
+
+@Composable
+private fun DrawerBrandingHeader(
+    branding: BrandingInfo?,
+    backendUrl: String,
+    onClick: () -> Unit
+) {
+    val brandName = branding?.name?.takeIf { it.isNotBlank() } ?: "porturl"
+    val rawLogo = branding?.logoUrl?.takeIf { it.isNotBlank() }
+        ?: branding?.logo?.takeIf { it.isNotBlank() }
+    val resolvedLogoUrl = when {
+        rawLogo == null -> null
+        rawLogo.startsWith("http://") || rawLogo.startsWith("https://") -> rawLogo
+        rawLogo.startsWith("/") -> "${backendUrl.trimEnd('/')}$rawLogo"
+        else -> "${backendUrl.trimEnd('/')}/api/images/$rawLogo"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (resolvedLogoUrl != null) {
+            SubcomposeAsyncImage(
+                model = ImageRequest.Builder(LocalContext.current)
+                    .data(resolvedLogoUrl)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(8.dp)),
+                loading = { DefaultPortUrlLogo(size = 34.dp) },
+                error = { DefaultPortUrlLogo(size = 34.dp) }
+            )
+        } else {
+            DefaultPortUrlLogo(size = 34.dp)
+        }
+
+        Text(
+            text = brandName,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DefaultPortUrlLogo(size: androidx.compose.ui.unit.Dp) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(RoundedCornerShape(8.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_launcher_background),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Image(
+            painter = painterResource(id = R.drawable.ic_launcher_foreground),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .scale(1.4f)
+        )
+    }
+}
+

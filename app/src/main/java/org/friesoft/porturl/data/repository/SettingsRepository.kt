@@ -77,6 +77,12 @@ class SettingsRepository @Inject constructor(@param:ApplicationContext private v
         org.friesoft.porturl.data.model.LayoutMode.valueOf(preferences[LAYOUT_MODE_KEY] ?: org.friesoft.porturl.data.model.LayoutMode.GRID.name)
     }
 
+    private val hasCustomColorPreference: Flow<Boolean> = context.dataStore.data.map { preferences ->
+        preferences.contains(COLOR_SOURCE_KEY) ||
+            preferences.contains(PREDEFINED_COLOR_NAME_KEY) ||
+            preferences.contains(CUSTOM_COLORS_KEY)
+    }
+
     val userPreferences: Flow<UserPreferences> = combine(
         themeMode,
         colorSource,
@@ -84,7 +90,8 @@ class SettingsRepository @Inject constructor(@param:ApplicationContext private v
         customColors,
         translucentBackground,
         telemetryEnabled,
-        layoutMode
+        layoutMode,
+        hasCustomColorPreference
     ) { args: Array<Any?> ->
         UserPreferences(
             themeMode = args[0] as ThemeMode,
@@ -93,7 +100,8 @@ class SettingsRepository @Inject constructor(@param:ApplicationContext private v
             customColors = args[3] as CustomColors?,
             translucentBackground = args[4] as Boolean,
             telemetryEnabled = args[5] as Boolean,
-            layoutMode = args[6] as org.friesoft.porturl.data.model.LayoutMode
+            layoutMode = args[6] as org.friesoft.porturl.data.model.LayoutMode,
+            hasCustomColorPreference = args[7] as Boolean
         )
     }
 
@@ -126,13 +134,23 @@ class SettingsRepository @Inject constructor(@param:ApplicationContext private v
 
     suspend fun savePredefinedColorName(colorName: String) {
         context.dataStore.edit { settings ->
+            settings[COLOR_SOURCE_KEY] = ColorSource.PREDEFINED.name
             settings[PREDEFINED_COLOR_NAME_KEY] = colorName
         }
     }
 
     suspend fun saveCustomColors(customColors: CustomColors) {
         context.dataStore.edit { settings ->
+            settings[COLOR_SOURCE_KEY] = ColorSource.CUSTOM.name
             settings[CUSTOM_COLORS_KEY] = Json.encodeToString(customColors)
+        }
+    }
+
+    suspend fun clearColorPreference() {
+        context.dataStore.edit { settings ->
+            settings.remove(COLOR_SOURCE_KEY)
+            settings.remove(PREDEFINED_COLOR_NAME_KEY)
+            settings.remove(CUSTOM_COLORS_KEY)
         }
     }
 

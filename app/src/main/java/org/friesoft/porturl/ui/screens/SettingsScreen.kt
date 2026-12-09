@@ -257,9 +257,11 @@ fun SettingsScreen(
                         SettingsSection {
                             ColorSettings(
                                 userPreferences = prefs,
+                                branding = settingsState.brandingInfo,
                                 onColorSourceSelected = { viewModel.saveColorSource(it) },
                                 onPredefinedColorSelected = { viewModel.savePredefinedColorName(it) },
-                                onCustomColorsSelected = { viewModel.saveCustomColors(it) }
+                                onCustomColorsSelected = { viewModel.saveCustomColors(it) },
+                                onClearColorPreference = { viewModel.clearColorPreference() }
                             )
                         }
                     }
@@ -454,14 +456,18 @@ private fun paletteDisplayName(paletteId: String): String = when (paletteId) {
 @Composable
 private fun ColorSettings(
     userPreferences: UserPreferences,
+    branding: org.friesoft.porturl.data.repository.BrandingInfo?,
     onColorSourceSelected: (ColorSource) -> Unit,
     onPredefinedColorSelected: (String) -> Unit,
-    onCustomColorsSelected: (CustomColors) -> Unit
+    onCustomColorsSelected: (CustomColors) -> Unit,
+    onClearColorPreference: () -> Unit
 ) {
     var showDialog by remember { mutableStateOf(false) }
     val primaryColor = MaterialTheme.colorScheme.primary
     val isDark = PortUrlThemeDefaults.extendedColors.isDark
     val activeCustomColor = userPreferences.customColors?.let { Color(it.primary) } ?: primaryColor
+    val colorLockedByBranding = branding?.locksUserColorOverride == true
+    val brandHasColorScheme = branding?.hasColorScheme == true
 
     fun saveCustomSeed(color: Color) {
         val argb = color.toArgb()
@@ -470,7 +476,7 @@ private fun ColorSettings(
         )
     }
 
-    if (showDialog) {
+    if (showDialog && !colorLockedByBranding) {
         ColorPickerDialog(
             initialColor = activeCustomColor,
             onDismiss = { showDialog = false },
@@ -482,7 +488,29 @@ private fun ColorSettings(
     }
 
     Column {
-        SectionTitle(stringResource(id = R.string.settings_color_title))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            SectionTitle(stringResource(id = R.string.settings_color_title))
+            if (brandHasColorScheme && !colorLockedByBranding && userPreferences.hasCustomColorPreference) {
+                TextButton(onClick = onClearColorPreference) {
+                    Text(stringResource(id = R.string.settings_color_use_brand_default))
+                }
+            }
+        }
+
+        if (colorLockedByBranding) {
+            Text(
+                text = stringResource(id = R.string.settings_color_locked_by_branding),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            return
+        }
+
         ColorSource.entries.forEach { colorSource ->
             val onSelectSource = {
                 if (colorSource == ColorSource.CUSTOM && userPreferences.customColors == null) {

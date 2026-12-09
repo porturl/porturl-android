@@ -157,13 +157,18 @@ class SettingsViewModel @Inject constructor(
         )
     }
 
+    fun refreshBackendInfo() {
+        loadBackendInfo()
+    }
+
     private fun loadBackendInfo() {
         viewModelScope.launch {
             try {
                 val config = configRepository.getAppConfig()
                 _settingState.value = _settingState.value.copy(
                     telemetryInfo = config.telemetry,
-                    backendVersion = config.build?.version
+                    backendVersion = config.build?.version,
+                    brandingInfo = config.branding
                 )
                 // Sync with local settings if we got a valid status
                 config.telemetry?.let {
@@ -194,6 +199,7 @@ class SettingsViewModel @Inject constructor(
                 // If valid, save it to persistent storage
                 settingsRepository.saveBackendUrl(url)
                 _validationState.value = ValidationState.SUCCESS
+                loadBackendInfo()
             } else {
                 // If invalid, report an error and do not save
                 _validationState.value = ValidationState.ERROR
@@ -231,6 +237,12 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun clearColorPreference() {
+        viewModelScope.launch {
+            settingsRepository.clearColorPreference()
+        }
+    }
+
     fun saveTranslucentBackground(translucent: Boolean) {
         viewModelScope.launch {
             settingsRepository.saveTranslucentBackground(translucent)
@@ -255,6 +267,7 @@ data class SettingState(
     val availableLanguages: List<Language> = emptyList(),
     val telemetryInfo: TelemetryInfo? = null,
     val backendVersion: String? = null,
+    val brandingInfo: org.friesoft.porturl.data.repository.BrandingInfo? = null,
     val appVersion: String = "",
     val isDebugBuild: Boolean = false,
     val isPlayStore: Boolean = false

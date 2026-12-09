@@ -16,8 +16,54 @@ tags:
     description: Operations about images
   - name: Admin
     description: Administrative operations
+  - name: Branding
+    description: Instance branding configuration
 
 paths:
+  /api/branding:
+    get:
+      tags:
+        - Branding
+      summary: Get effective instance branding (public)
+      operationId: getBranding
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Branding'
+  /api/admin/branding:
+    put:
+      tags:
+        - Admin
+      summary: Update instance branding overrides
+      operationId: updateBranding
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BrandingUpdateRequest'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Branding'
+    delete:
+      tags:
+        - Admin
+      summary: Reset instance branding overrides back to environment/default values
+      operationId: resetBranding
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Branding'
   /api/admin/export:
     get:
       tags:
@@ -1150,9 +1196,104 @@ components:
         url:
           type: string
 
+    Branding:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Effective display name (defaults to "porturl")
+        logo:
+          type: string
+          nullable: true
+          description: Effective logo filename or URL, null when using the default porturl icon
+        logoUrl:
+          type: string
+          nullable: true
+          description: Effective resolved logo URL, null when using the default porturl icon
+        customized:
+          type: boolean
+          description: True when branding overrides are saved in application settings
+        defaultName:
+          type: string
+          description: Default display name from environment configuration (or "porturl")
+        defaultLogoUrl:
+          type: string
+          nullable: true
+          description: Default logo URL from environment configuration, if set
+        colorSource:
+          type: string
+          nullable: true
+          enum: [predefined, custom]
+          description: Default brand color scheme type ("predefined", "custom", or null for app default)
+        predefinedPalette:
+          type: string
+          nullable: true
+          description: Predefined palette ID when colorSource is "predefined"
+        customColor:
+          type: string
+          nullable: true
+          description: Hex accent color (#RRGGBB) when colorSource is "custom"
+        allowUserColorOverride:
+          type: boolean
+          default: true
+          description: Whether users are allowed to override the brand color scheme in their settings
+
+    BrandingUpdateRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+          description: Custom display name (blank or null falls back to environment/default)
+        logo:
+          type: string
+          nullable: true
+          description: Stored image filename or URL, empty string or null to use default porturl icon
+        colorSource:
+          type: string
+          nullable: true
+          description: Default brand color scheme type ("predefined", "custom", or null/empty for app default)
+        predefinedPalette:
+          type: string
+          nullable: true
+          description: Predefined palette ID when colorSource is "predefined"
+        customColor:
+          type: string
+          nullable: true
+          description: Hex accent color (#RRGGBB) when colorSource is "custom"
+        allowUserColorOverride:
+          type: boolean
+          nullable: true
+          description: Whether users are allowed to override the brand color scheme
+
+    BrandingExport:
+      type: object
+      properties:
+        name:
+          type: string
+          nullable: true
+        logo:
+          type: string
+          nullable: true
+          description: Base64 encoded logo content or external URL
+        colorSource:
+          type: string
+          nullable: true
+        predefinedPalette:
+          type: string
+          nullable: true
+        customColor:
+          type: string
+          nullable: true
+        allowUserColorOverride:
+          type: boolean
+          nullable: true
+
     ExportData:
       type: object
       properties:
+        branding:
+          $ref: '#/components/schemas/BrandingExport'
         categories:
           type: array
           items:

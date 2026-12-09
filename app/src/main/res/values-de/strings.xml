@@ -37,6 +37,8 @@
     <string name="palette_sunset">Sonnenuntergang</string>
     <string name="palette_rose">Rosé</string>
     <string name="palette_monochrome">Monochrom</string>
+    <string name="settings_color_locked_by_branding">Das Farbschema wird durch das Instanz-Branding vorgegeben und kann nicht überschrieben werden.</string>
+    <string name="settings_color_use_brand_default">Branding-Standard verwenden</string>
 
     <!-- Languages -->
     <string name="language_system_default">Systemstandard</string>
@@ -48,8 +50,8 @@
     <string name="session_expired_dialog_text">Ihre Sitzung ist abgelaufen. Bitte melden Sie sich erneut an, um fortzufahren.</string>
 
     <!-- Login Screen -->
-    <string name="login_title">PortURL-Anmeldung</string>
-    <string name="login_welcome">Willkommen bei PortURL</string>
+    <string name="login_title">porturl-Anmeldung</string>
+    <string name="login_welcome">Willkommen bei porturl</string>
     <string name="login_dismiss_error">Verwerfen</string>
     <string name="login_sso_button">Mit SSO anmelden</string>
     <string name="login_backend_not_valid">Die Backend-URL ist nicht gültig/erreichbar. Bitte konfigurieren Sie sie korrekt.</string>

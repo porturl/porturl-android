@@ -41,9 +41,13 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val userPreferences by viewModel.userPreferences.collectAsStateWithLifecycle()
+            val settingState by viewModel.settingState.collectAsStateWithLifecycle()
             
             userPreferences?.let { prefs ->
-                PortUrlTheme(userPreferences = prefs) {
+                PortUrlTheme(
+                    userPreferences = prefs,
+                    branding = settingState.brandingInfo
+                ) {
                     Surface(
                         modifier = Modifier.fillMaxSize(),
                         color = MaterialTheme.colorScheme.background

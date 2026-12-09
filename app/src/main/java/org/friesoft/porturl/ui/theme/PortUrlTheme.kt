@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import org.friesoft.porturl.data.model.ColorSource
 import org.friesoft.porturl.data.model.ThemeMode
 import org.friesoft.porturl.data.model.UserPreferences
+import org.friesoft.porturl.data.repository.BrandingInfo
 
 private val PortUrlShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
@@ -48,15 +49,16 @@ object PortUrlThemeDefaults {
 }
 
 /**
- * The main theme for the PortURL application, unified with the Web theme system.
+ * The main theme for the porturl application, unified with the Web theme system.
  *
  * Supports System (Material You dynamic colors), Predefined palettes (Indigo, Ocean, Forest,
  * Sunset, Rose, Monochrome), and Custom single-accent palettes in both Light and Dark modes,
- * while syncing edge-to-edge system bar icon contrast.
+ * while honoring instance branding defaults and optional user override locks.
  */
 @Composable
 fun PortUrlTheme(
     userPreferences: UserPreferences,
+    branding: BrandingInfo? = null,
     content: @Composable () -> Unit
 ) {
     val darkTheme = when (userPreferences.themeMode) {
@@ -82,24 +84,49 @@ fun PortUrlTheme(
         onDispose {}
     }
 
-    val colorScheme = when (userPreferences.colorSource) {
-        ColorSource.SYSTEM -> {
-            val context = LocalContext.current
-            if (darkTheme) {
-                dynamicDarkColorScheme(context)
-            } else {
-                dynamicLightColorScheme(context)
+    val useBrandColor = branding != null &&
+        branding.hasColorScheme &&
+        (branding.locksUserColorOverride || !userPreferences.hasCustomColorPreference)
+
+    val colorScheme = if (useBrandColor) {
+        when {
+            branding.colorSource.equals("predefined", ignoreCase = true) -> {
+                val (light, dark) = predefinedThemes[branding.predefinedPalette]
+                    ?: (defaultLightColors to defaultDarkColors)
+                if (darkTheme) dark else light
             }
+            branding.colorSource.equals("custom", ignoreCase = true) -> {
+                val parsedColor = branding.customColor?.let { hex ->
+                    runCatching { Color(AndroidColor.parseColor(hex)) }.getOrNull()
+                }
+                if (parsedColor != null) {
+                    generateCustomColorScheme(parsedColor, darkTheme)
+                } else {
+                    if (darkTheme) defaultDarkColors else defaultLightColors
+                }
+            }
+            else -> if (darkTheme) defaultDarkColors else defaultLightColors
         }
-        ColorSource.PREDEFINED -> {
-            val (light, dark) = predefinedThemes[userPreferences.predefinedColorName]
-                ?: (defaultLightColors to defaultDarkColors)
-            if (darkTheme) dark else light
-        }
-        ColorSource.CUSTOM -> {
-            userPreferences.customColors?.let { custom ->
-                generateCustomColorScheme(Color(custom.primary), darkTheme)
-            } ?: (if (darkTheme) defaultDarkColors else defaultLightColors)
+    } else {
+        when (userPreferences.colorSource) {
+            ColorSource.SYSTEM -> {
+                val context = LocalContext.current
+                if (darkTheme) {
+                    dynamicDarkColorScheme(context)
+                } else {
+                    dynamicLightColorScheme(context)
+                }
+            }
+            ColorSource.PREDEFINED -> {
+                val (light, dark) = predefinedThemes[userPreferences.predefinedColorName]
+                    ?: (defaultLightColors to defaultDarkColors)
+                if (darkTheme) dark else light
+            }
+            ColorSource.CUSTOM -> {
+                userPreferences.customColors?.let { custom ->
+                    generateCustomColorScheme(Color(custom.primary), darkTheme)
+                } ?: (if (darkTheme) defaultDarkColors else defaultLightColors)
+            }
         }
     }
 

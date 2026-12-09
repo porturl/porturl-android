@@ -95,9 +95,14 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
         val sharedViewModel: AppSharedViewModel = viewModel() // Shared ViewModel for app-wide state
         val settingsViewModel: org.friesoft.porturl.viewmodels.SettingsViewModel = hiltViewModel()
         val userPreferences by settingsViewModel.userPreferences.collectAsStateWithLifecycle()
+        val settingState by settingsViewModel.settingState.collectAsStateWithLifecycle()
         val searchQuery by sharedViewModel.searchQuery.collectAsStateWithLifecycle()
         val activeAppDetailId by sharedViewModel.activeAppDetailId.collectAsStateWithLifecycle()
         val activeCategoryDetailId by sharedViewModel.activeCategoryDetailId.collectAsStateWithLifecycle()
+
+        LaunchedEffect(backendUrl, authState.isAuthorized) {
+            settingsViewModel.refreshBackendInfo()
+        }
 
         // Initial Auth Check and Redirection
         LaunchedEffect(Unit) {
@@ -124,6 +129,7 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
             currentUser = currentUser,
             isAdmin = isAdmin,
             backendUrl = backendUrl,
+            branding = settingState.brandingInfo,
             searchQuery = searchQuery,
             onSearchQueryChanged = { sharedViewModel.updateSearchQuery(it) },
             layoutMode = userPreferences?.layoutMode ?: org.friesoft.porturl.data.model.LayoutMode.GRID,

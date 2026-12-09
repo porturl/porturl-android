@@ -19,8 +19,27 @@ import javax.inject.Singleton
 data class AppConfig(
     @SerialName("auth") val auth: AuthInfo,
     @SerialName("build") val build: BuildInfo? = null,
-    @SerialName("telemetry") val telemetry: TelemetryInfo? = null
+    @SerialName("telemetry") val telemetry: TelemetryInfo? = null,
+    @SerialName("branding") val branding: BrandingInfo? = null
 )
+
+@Serializable
+data class BrandingInfo(
+    @SerialName("name") val name: String? = null,
+    @SerialName("logo") val logo: String? = null,
+    @SerialName("logoUrl") val logoUrl: String? = null,
+    @SerialName("colorSource") val colorSource: String? = null,
+    @SerialName("predefinedPalette") val predefinedPalette: String? = null,
+    @SerialName("customColor") val customColor: String? = null,
+    @SerialName("allowUserColorOverride") val allowUserColorOverride: Boolean = true
+) {
+    val hasColorScheme: Boolean
+        get() = colorSource.equals("predefined", ignoreCase = true) ||
+            colorSource.equals("custom", ignoreCase = true)
+
+    val locksUserColorOverride: Boolean
+        get() = hasColorScheme && !allowUserColorOverride
+}
 
 @Serializable
 data class AuthInfo(

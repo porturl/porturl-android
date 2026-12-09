@@ -92,5 +92,6 @@ data class UserPreferences(
     val customColors: CustomColors?,
     val translucentBackground: Boolean = false,
     val telemetryEnabled: Boolean = true,
-    val layoutMode: LayoutMode = LayoutMode.GRID
+    val layoutMode: LayoutMode = LayoutMode.GRID,
+    val hasCustomColorPreference: Boolean = false
 )

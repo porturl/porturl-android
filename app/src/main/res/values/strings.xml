@@ -37,6 +37,8 @@
     <string name="palette_sunset">Sunset</string>
     <string name="palette_rose">Rose</string>
     <string name="palette_monochrome">Monochrome</string>
+    <string name="settings_color_locked_by_branding">Color theme is managed by the instance branding and cannot be overridden.</string>
+    <string name="settings_color_use_brand_default">Use brand default</string>
 
     <!-- Languages -->
     <string name="language_system_default">System default</string>
@@ -48,8 +50,8 @@
     <string name="session_expired_dialog_text">Your session has expired. Please log in again to continue.</string>
 
     <!-- Login Screen -->
-    <string name="login_title">PortURL Login</string>
-    <string name="login_welcome">Welcome to PortURL</string>
+    <string name="login_title">porturl Login</string>
+    <string name="login_welcome">Welcome to porturl</string>
     <string name="login_dismiss_error">Dismiss</string>
     <string name="login_sso_button">Login with SSO</string>
     <string name="login_backend_not_valid">Backend URL is not valid/reachable. Please configure it correctly.</string>

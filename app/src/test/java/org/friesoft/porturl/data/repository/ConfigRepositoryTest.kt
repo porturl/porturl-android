@@ -67,5 +67,35 @@ class ConfigRepositoryTest {
         
         assertEquals("https://example.com", appConfig.auth.issuerUri)
         assertTrue(appConfig.build == null)
+        assertTrue(appConfig.branding == null)
+    }
+
+    @Test
+    fun `AppConfig should parse branding info when present`() {
+        val jsonString = """
+            {
+                "auth": {
+                    "issuer-uri": "https://example.com"
+                },
+                "branding": {
+                    "name": "friehome",
+                    "logo": "logo.svg",
+                    "logoUrl": "https://backend.example.com/api/images/logo.svg",
+                    "colorSource": "predefined",
+                    "predefinedPalette": "Ocean",
+                    "allowUserColorOverride": false
+                }
+            }
+        """.trimIndent()
+        val appConfig = json.decodeFromString<AppConfig>(jsonString)
+
+        assertEquals("friehome", appConfig.branding?.name)
+        assertEquals("logo.svg", appConfig.branding?.logo)
+        assertEquals("https://backend.example.com/api/images/logo.svg", appConfig.branding?.logoUrl)
+        assertEquals("predefined", appConfig.branding?.colorSource)
+        assertEquals("Ocean", appConfig.branding?.predefinedPalette)
+        assertFalse(appConfig.branding!!.allowUserColorOverride)
+        assertTrue(appConfig.branding!!.hasColorScheme)
+        assertTrue(appConfig.branding!!.locksUserColorOverride)
     }
 }
