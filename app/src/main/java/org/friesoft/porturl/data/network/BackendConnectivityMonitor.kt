@@ -381,20 +381,27 @@ class BackendConnectivityMonitor @Inject constructor(
         return _status.value.state == ReachabilityState.REACHABLE
     }
 
-    fun activateVpnManually(overrideConfig: VpnConfig? = null) {
+    private fun launchVpnOperation(block: suspend () -> Unit) {
         synchronized(probeLock) {
             probeJob?.cancel()
             val opId = beginVpnOperation()
-            probeJob = scope.launch {
-                try {
-                    val config = (overrideConfig ?: awaitVpnConfig()).normalized()
-                    currentVpnConfig.set(config)
-                    initialVpnConfigLoaded.complete(config)
-                    activateVpnAndAwaitProbe(config, isAutomatic = false)
-                } finally {
-                    endVpnOperation(opId)
+            val job = try {
+                scope.launch {
+                    block()
                 }
+            } catch (t: Throwable) {
+                endVpnOperation(opId)
+                throw t
             }
+            job.invokeOnCompletion { endVpnOperation(opId) }
+            probeJob = job
+        }
+    }
+
+    fun activateVpnManually(overrideConfig: VpnConfig? = null) {
+        launchVpnOperation {
+            val config = (overrideConfig ?: awaitVpnConfig()).normalized()
+            activateVpnAndAwaitProbe(config, isAutomatic = false)
         }
     }
 
@@ -409,83 +416,65 @@ class BackendConnectivityMonitor @Inject constructor(
         val launched = vpnController.openVpnApp(provider)
         if (!launched) return false
 
-        synchronized(probeLock) {
-            probeJob?.cancel()
-            val opId = beginVpnOperation()
-            probeJob = scope.launch {
-                try {
-                    val config = (overrideConfig ?: awaitVpnConfig()).normalized()
-                    if (config.provider != provider || !config.isConfigured) {
-                        return@launch
-                    }
-                    val wakeSignal = CompletableDeferred<Unit>()
-                    vpnActivatedSignal.set(wakeSignal)
-                    val tunnelLabel = config.tunnelName.ifBlank { null }
-                    _status.update {
-                        it.copy(
-                            state = ReachabilityState.ACTIVATING_VPN,
-                            vpnMessage = VpnStatusMessage.ManualActivated(config.provider, tunnelLabel)
-                        )
-                    }
-                    withTimeoutOrNull(VPN_APP_WAKE_DELAY_MS) {
-                        wakeSignal.await()
-                    }
-                    // Treat wakeSignal only as a wake-up notification and recheck live VPN state.
-                    // Skip the initial broadcast only if no VPN was active before launch, one came up
-                    // during the wake delay, and the interface is still active right now.
-                    refreshNetworkSnapshot()
-                    val connectedDuringWake = !wasVpnActiveBeforeLaunch &&
-                        wakeSignal.isCompleted &&
-                        isVpnCurrentlyActive()
-                    activateVpnAndAwaitProbe(
-                        config = config,
-                        isAutomatic = false,
-                        skipInitialBroadcast = connectedDuringWake
-                    )
-                } finally {
-                    endVpnOperation(opId)
-                }
+        launchVpnOperation {
+            val config = (overrideConfig ?: awaitVpnConfig()).normalized()
+            if (config.provider != provider || !config.isConfigured) {
+                return@launchVpnOperation
             }
+            val wakeSignal = CompletableDeferred<Unit>()
+            vpnActivatedSignal.set(wakeSignal)
+            val tunnelLabel = config.tunnelName.ifBlank { null }
+            _status.update {
+                it.copy(
+                    state = ReachabilityState.ACTIVATING_VPN,
+                    vpnMessage = VpnStatusMessage.ManualActivated(config.provider, tunnelLabel)
+                )
+            }
+            withTimeoutOrNull(VPN_APP_WAKE_DELAY_MS) {
+                wakeSignal.await()
+            }
+            // Treat wakeSignal only as a wake-up notification and recheck live VPN state.
+            // Skip the initial broadcast only if no VPN was active before launch, one came up
+            // during the wake delay, and the interface is still active right now.
+            refreshNetworkSnapshot()
+            val connectedDuringWake = !wasVpnActiveBeforeLaunch &&
+                wakeSignal.isCompleted &&
+                isVpnCurrentlyActive()
+            activateVpnAndAwaitProbe(
+                config = config,
+                isAutomatic = false,
+                skipInitialBroadcast = connectedDuringWake
+            )
         }
         return true
     }
 
     fun deactivateVpnManually(overrideConfig: VpnConfig? = null) {
-        synchronized(probeLock) {
-            probeJob?.cancel()
-            val opId = beginVpnOperation()
-            probeJob = scope.launch {
-                try {
-                    val config = (overrideConfig ?: awaitVpnConfig()).normalized()
-                    currentVpnConfig.set(config)
-                    initialVpnConfigLoaded.complete(config)
-                    when (val result = vpnController.deactivateTunnel(config)) {
-                        VpnActionResult.Sent -> {
-                            _status.update {
-                                it.copy(
-                                    vpnMessage = VpnStatusMessage.ManualDeactivated(
-                                        provider = config.provider,
-                                        tunnelName = config.tunnelName.ifBlank { null }
-                                    )
-                                )
-                            }
-                            delay(900L)
-                            evictConnectionPools()
-                            runProbe(allowAutoVpn = false)
-                        }
-                        VpnActionResult.NotConfigured -> Unit
-                        is VpnActionResult.AppNotInstalled -> {
-                            _status.update { it.copy(vpnMessage = VpnStatusMessage.AppNotInstalled(result.provider)) }
-                        }
-                        VpnActionResult.PermissionMissing -> {
-                            _status.update { it.copy(vpnMessage = VpnStatusMessage.PermissionMissing) }
-                        }
-                        is VpnActionResult.Failed -> {
-                            _status.update { it.copy(vpnMessage = VpnStatusMessage.Failed(result.message)) }
-                        }
+        launchVpnOperation {
+            val config = (overrideConfig ?: awaitVpnConfig()).normalized()
+            when (val result = vpnController.deactivateTunnel(config)) {
+                VpnActionResult.Sent -> {
+                    _status.update {
+                        it.copy(
+                            vpnMessage = VpnStatusMessage.ManualDeactivated(
+                                provider = config.provider,
+                                tunnelName = config.tunnelName.ifBlank { null }
+                            )
+                        )
                     }
-                } finally {
-                    endVpnOperation(opId)
+                    delay(900L)
+                    evictConnectionPools()
+                    runProbe(allowAutoVpn = false)
+                }
+                VpnActionResult.NotConfigured -> Unit
+                is VpnActionResult.AppNotInstalled -> {
+                    _status.update { it.copy(vpnMessage = VpnStatusMessage.AppNotInstalled(result.provider)) }
+                }
+                VpnActionResult.PermissionMissing -> {
+                    _status.update { it.copy(vpnMessage = VpnStatusMessage.PermissionMissing) }
+                }
+                is VpnActionResult.Failed -> {
+                    _status.update { it.copy(vpnMessage = VpnStatusMessage.Failed(result.message)) }
                 }
             }
         }
