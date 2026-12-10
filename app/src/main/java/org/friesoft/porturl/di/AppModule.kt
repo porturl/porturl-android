@@ -244,6 +244,22 @@ object AppModule {
     fun provideBrandingApi(@Named("unauthenticated_retrofit") retrofit: Retrofit): BrandingApi =
         retrofit.create(BrandingApi::class.java)
 
+    @Singleton
+    @Provides
+    @Named("authenticated_restore_api")
+    fun provideAuthenticatedRestoreCredentialApi(
+        @Named("authenticated_retrofit") retrofit: Retrofit
+    ): org.friesoft.porturl.client.api.RestoreCredentialApi =
+        retrofit.create(org.friesoft.porturl.client.api.RestoreCredentialApi::class.java)
+
+    @Singleton
+    @Provides
+    @Named("unauthenticated_restore_api")
+    fun provideUnauthenticatedRestoreCredentialApi(
+        @Named("unauthenticated_retrofit") retrofit: Retrofit
+    ): org.friesoft.porturl.client.api.RestoreCredentialApi =
+        retrofit.create(org.friesoft.porturl.client.api.RestoreCredentialApi::class.java)
+
     @Provides
     @Singleton
     fun provideContext(@ApplicationContext context: Context): Context {

@@ -32,6 +32,7 @@ class AuthService @Inject constructor(
     private val configRepository: ConfigRepository,
     private val sessionExpiredNotifier: SessionExpiredNotifier,
     private val authStateManager: AuthStateManager,
+    private val restoredSessionRefresher: RestoredSessionRefresher,
     private val appAuthConfiguration: AppAuthConfiguration,
     private val connectionBuilder: ConnectionBuilder
 ) {
@@ -123,6 +124,18 @@ class AuthService @Inject constructor(
      */
     suspend fun forceTokenRefresh() {
         val state = authStateManager.current
+        if (!state.isAuthorized && authStateManager.currentRestoredSession != null) {
+            when (val result = restoredSessionRefresher.ensureFreshAccessToken(forceRefresh = true)) {
+                is RestoredSessionRefresher.RefreshResult.Success -> return
+                is RestoredSessionRefresher.RefreshResult.SessionExpired -> {
+                    authStateManager.clearAuthState()
+                    sessionExpiredNotifier.notifySessionExpired()
+                    return
+                }
+                is RestoredSessionRefresher.RefreshResult.TransientError -> throw result.cause
+            }
+        }
+
         val refreshToken = state.refreshToken
 
         if (refreshToken == null) {

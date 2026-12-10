@@ -181,6 +181,10 @@ dependencies {
     // AppAuth for OAuth2/OIDC
     implementation(libs.appauth)
 
+    // Credential Manager for Restore Credentials
+    implementation(libs.androidx.credentials)
+    implementation(libs.androidx.credentials.play.services.auth)
+
     // Jetpack Compose & Navigation
     implementation(libs.androidx.navigation3.ui)
     implementation(libs.androidx.navigation3.runtime)

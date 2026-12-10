@@ -91,7 +91,14 @@ class IsolatedAuthManager @Inject constructor(
 
     private suspend fun ensureFreshTokens() {
         val state = authStateManager.current
-        if (state.needsTokenRefresh) {
+        if (state.isAuthorized) {
+            if (state.needsTokenRefresh) {
+                authService.forceTokenRefresh()
+            }
+            return
+        }
+        val restored = authStateManager.currentRestoredSession
+        if (restored != null && restored.isAccessTokenExpired()) {
             authService.forceTokenRefresh()
         }
     }

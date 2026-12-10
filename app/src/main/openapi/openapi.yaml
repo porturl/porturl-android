@@ -18,6 +18,8 @@ tags:
     description: Administrative operations
   - name: Branding
     description: Instance branding configuration
+  - name: RestoreCredential
+    description: Android Credential Manager Restore Credentials (WebAuthn relying party)
 
 paths:
   /api/branding:
@@ -815,6 +817,105 @@ paths:
         '302':
           description: Redirect to the next URL
 
+  /api/auth/restore-credential/registration/options:
+    post:
+      tags:
+        - RestoreCredential
+      summary: Generate WebAuthn creation options for a Restore Credential
+      operationId: getRestoreCredentialRegistrationOptions
+      responses:
+        '200':
+          description: WebAuthn PublicKeyCredentialCreationOptions JSON
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoreCredentialOptionsResponse'
+  /api/auth/restore-credential/registration/verify:
+    post:
+      tags:
+        - RestoreCredential
+      summary: Verify and persist a newly created Restore Credential
+      operationId: verifyRestoreCredentialRegistration
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreCredentialRegistrationRequest'
+      responses:
+        '200':
+          description: Restore credential registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoreCredentialRegistrationResponse'
+  /api/auth/restore-credential/authentication/options:
+    post:
+      tags:
+        - RestoreCredential
+      summary: Generate unauthenticated WebAuthn request options for Restore Credential sign-in
+      operationId: getRestoreCredentialAuthenticationOptions
+      responses:
+        '200':
+          description: WebAuthn PublicKeyCredentialRequestOptions JSON
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoreCredentialOptionsResponse'
+  /api/auth/restore-credential/authentication/verify:
+    post:
+      tags:
+        - RestoreCredential
+      summary: Verify a Restore Credential assertion and issue a restored session
+      operationId: verifyRestoreCredentialAuthentication
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreCredentialAuthenticationRequest'
+      responses:
+        '200':
+          description: Restored session tokens issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoredSessionResponse'
+  /api/auth/restore-credential/refresh:
+    post:
+      tags:
+        - RestoreCredential
+      summary: Refresh a restored session using a rotating refresh token
+      operationId: refreshRestoredSession
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoredSessionRefreshRequest'
+      responses:
+        '200':
+          description: Refreshed session tokens issued
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RestoredSessionResponse'
+  /api/auth/restore-credential/revoke:
+    post:
+      tags:
+        - RestoreCredential
+      summary: Revoke a Restore Credential and/or restored session refresh token
+      operationId: revokeRestoreCredential
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RestoreCredentialRevokeRequest'
+      responses:
+        '204':
+          description: Revoked
+
   /api/images:
     post:
       tags:
@@ -1355,3 +1456,78 @@ components:
         realm:
           type: string
           nullable: true
+
+    RestoreCredentialOptionsResponse:
+      type: object
+      required:
+        - optionsJson
+      properties:
+        optionsJson:
+          type: string
+          description: Serialized WebAuthn PublicKeyCredentialCreationOptionsJSON or PublicKeyCredentialRequestOptionsJSON
+
+    RestoreCredentialRegistrationRequest:
+      type: object
+      required:
+        - registrationResponseJson
+      properties:
+        registrationResponseJson:
+          type: string
+          description: Serialized WebAuthn AuthenticatorAttestationResponse JSON from CreateRestoreCredentialResponse
+
+    RestoreCredentialRegistrationResponse:
+      type: object
+      required:
+        - credentialId
+      properties:
+        credentialId:
+          type: string
+
+    RestoreCredentialAuthenticationRequest:
+      type: object
+      required:
+        - authenticationResponseJson
+      properties:
+        authenticationResponseJson:
+          type: string
+          description: Serialized WebAuthn AuthenticatorAssertionResponse JSON from RestoreCredential
+
+    RestoredSessionRefreshRequest:
+      type: object
+      required:
+        - refreshToken
+      properties:
+        refreshToken:
+          type: string
+
+    RestoredSessionResponse:
+      type: object
+      required:
+        - accessToken
+        - refreshToken
+        - tokenType
+        - expiresIn
+      properties:
+        accessToken:
+          type: string
+        refreshToken:
+          type: string
+        tokenType:
+          type: string
+        expiresIn:
+          type: integer
+          format: int64
+        credentialId:
+          type: string
+          nullable: true
+
+    RestoreCredentialRevokeRequest:
+      type: object
+      properties:
+        credentialId:
+          type: string
+          nullable: true
+        refreshToken:
+          type: string
+          nullable: true
+
