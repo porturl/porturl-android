@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.6.0](https://github.com/porturl/porturl-android/compare/v0.5.0...v0.6.0) (2026-12-10)
+
+
+### Features
+
+* add admin branding configuration to Android settings ([a61441b](https://github.com/porturl/porturl-android/commit/a61441b895e00edd8870d57fb6066da03ecc9cc8))
+* add admin user editing, profile pictures, and first/last name display ([6722c4c](https://github.com/porturl/porturl-android/commit/6722c4c8b93cc00b36da306b4d469a7381ab57c7))
+* add backend reachability indicator, WireGuard auto-VPN, and login backend status ([0864e19](https://github.com/porturl/porturl-android/commit/0864e191034fa6a0607df8d571eb7c507bd03214))
+* add offline Demo Mode ([#122](https://github.com/porturl/porturl-android/issues/122)) ([1439b12](https://github.com/porturl/porturl-android/commit/1439b123b928f08ee965598c0cf6d62d866bab63))
+* display instance branding in drawer and support brand color scheme ([0d70162](https://github.com/porturl/porturl-android/commit/0d70162407d171446b1b1a092d5cef0cdbbaba7f))
+* fit more category columns on larger screens ([6960cce](https://github.com/porturl/porturl-android/commit/6960cce1ade050b9c4bd0062013f4faaa087a821))
+
+
+### Bug Fixes
+
+* **ci:** enable JaCoCo unit test coverage reporting for SonarQube ([91994db](https://github.com/porturl/porturl-android/commit/91994dba7019c3e7257201b6887b947d3d938ea7))
+* improve WireGuard/WG Tunnel VPN activation reliability ([#119](https://github.com/porturl/porturl-android/issues/119)) ([c8ea518](https://github.com/porturl/porturl-android/commit/c8ea518ef6312741e4fec3bef525c2b6ac1fd3b2))
+* include stopped packages flag on WireGuard/WG Tunnel broadcasts ([14c26ae](https://github.com/porturl/porturl-android/commit/14c26ae1f1cc459dd541ce706f804583792b1584))
+* preserve session when offline, sync login status badge, and trigger auto-VPN on save ([bd8bdd3](https://github.com/porturl/porturl-android/commit/bd8bdd33d64e6c2d61e6fffb7a1b74a843418d46))
+* refresh user list and current user immediately after user updates ([586d532](https://github.com/porturl/porturl-android/commit/586d53201e5a4eb35f81b1ccdf228ba6dbae23a4))
+
 ## [0.5.0](https://github.com/porturl/porturl-android/compare/v0.4.0...v0.5.0) (2026-12-08)
 
 
