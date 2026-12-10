@@ -16,24 +16,28 @@ import kotlinx.coroutines.launch
 import net.openid.appauth.AuthState
 import org.friesoft.porturl.R
 import org.friesoft.porturl.client.model.User
-import org.friesoft.porturl.data.auth.AuthStateManager
 import org.friesoft.porturl.data.auth.AuthService
+import org.friesoft.porturl.data.auth.AuthStateManager
+import org.friesoft.porturl.data.auth.RestoreCredentialManager
 import org.friesoft.porturl.data.auth.SessionExpiredNotifier
 import org.friesoft.porturl.data.network.BackendConnectivityMonitor
 import org.friesoft.porturl.data.network.ReachabilityState
 import org.friesoft.porturl.data.repository.ConfigRepository
+import org.friesoft.porturl.data.repository.ImageRepository
 import org.friesoft.porturl.data.repository.SettingsRepository
 import org.friesoft.porturl.data.repository.UserRepository
-import org.friesoft.porturl.data.repository.ImageRepository
 import javax.inject.Inject
 
 /**
- * ViewModel responsible for managing authentication state and logic.
+ * ViewModel responsible for managing authentication state and logic,
+ * including Credential Manager Restore Credentials lifecycle (creation on sign-in / startup,
+ * Tier 2 foreground fallback restoration, and dual clear on sign-out or session expiration).
  */
 @HiltViewModel
 class AuthViewModel @Inject constructor(
     private val authService: AuthService,
     private val authStateManager: AuthStateManager,
+    private val restoreCredentialManager: RestoreCredentialManager,
     private val sessionNotifier: SessionExpiredNotifier,
     private val settingsRepository: SettingsRepository,
     private val configRepository: ConfigRepository,
@@ -44,6 +48,12 @@ class AuthViewModel @Inject constructor(
 
     private val _authState = MutableStateFlow(AuthState())
     val authState: StateFlow<AuthState> = _authState
+
+    private val _isAuthenticated = MutableStateFlow(authStateManager.isAuthenticated)
+    val isAuthenticated: StateFlow<Boolean> = _isAuthenticated.asStateFlow()
+
+    private val _isRestoringSession = MutableStateFlow(!authStateManager.isAuthenticated)
+    val isRestoringSession: StateFlow<Boolean> = _isRestoringSession.asStateFlow()
 
     private val _currentUser = MutableStateFlow<User?>(null)
     val currentUser: StateFlow<User?> = _currentUser.asStateFlow()
@@ -81,17 +91,54 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             val currentAuthState = authStateManager.current
             _authState.value = currentAuthState
-            if (currentAuthState.isAuthorized) {
+            if (authStateManager.isAuthenticated) {
+                _isAuthenticated.value = true
+                _isRestoringSession.value = false
                 // Fetch user first to ensure they exist on the backend
                 fetchCurrentUser()
                 // Then check roles
                 checkIsAdminInternal()
+                // Backfill a Restore Credential for existing Keycloak-signed-in users
+                if (currentAuthState.isAuthorized) {
+                    launch {
+                        restoreCredentialManager.ensureRestoreCredentialCreated()
+                    }
+                }
+            } else {
+                // Tier 2 foreground fallback: attempt silent Restore Credential sign-in
+                // in case Tier 1 BackupAgent.onRestoreFinished() couldn't complete (e.g. offline during setup).
+                try {
+                    val restored = restoreCredentialManager.attemptRestoreSignIn()
+                    _isAuthenticated.value = authStateManager.isAuthenticated
+                    if (restored && authStateManager.isAuthenticated) {
+                        fetchCurrentUser()
+                        checkIsAdminInternal()
+                    }
+                } finally {
+                    _isRestoringSession.value = false
+                }
             }
         }
 
         viewModelScope.launch {
+            var lastObservedNormalizedUrl: String? = null
             settingsRepository.backendUrl.collect { url ->
                 _loginError.value = null
+                val normalized = org.friesoft.porturl.data.auth.RestoredSession.normalizeBackendUrl(url)
+                val backendChanged = lastObservedNormalizedUrl != null && lastObservedNormalizedUrl != normalized
+                lastObservedNormalizedUrl = normalized
+                val sessionCleared = if (backendChanged) {
+                    authStateManager.onBackendUrlChanged(url)
+                } else {
+                    authStateManager.clearRestoredSessionIfDifferentBackend(url)
+                }
+                if (sessionCleared || (!authStateManager.isAuthenticated && _isAuthenticated.value)) {
+                    _authState.value = AuthState()
+                    _isAuthenticated.value = false
+                    _currentUser.value = null
+                    _isAdmin.value = false
+                    _userRoles.value = emptyList()
+                }
                 _isBackendUrlValid.value = configRepository.validateBackendUrl(url)
             }
         }
@@ -115,11 +162,20 @@ class AuthViewModel @Inject constructor(
 
         viewModelScope.launch {
             sessionNotifier.sessionExpiredEvents.collect {
+                val expiredGeneration = authStateManager.currentSessionGeneration
                 _authState.value = AuthState()
+                _isAuthenticated.value = false
                 _currentUser.value = null
                 _isAdmin.value = false
                 _userRoles.value = emptyList()
                 _showSessionExpiredDialog.value = true
+                // Clear local restore credential only if no successor login has started since expiration
+                launch {
+                    restoreCredentialManager.clearRestoreCredential(
+                        revokeOnServer = false,
+                        expectedGeneration = expiredGeneration
+                    )
+                }
             }
         }
 
@@ -139,7 +195,7 @@ class AuthViewModel @Inject constructor(
     }
 
     private suspend fun fetchCurrentUser() {
-        if (_authState.value.isAuthorized) {
+        if (_isAuthenticated.value) {
             try {
                 val user = userRepository.getCurrentUser()
                 Log.d("AuthViewModel", "Fetched user: ${user.email}, imageUrl: ${user.imageUrl}")
@@ -186,9 +242,14 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             val url = settingsRepository.backendUrl.first()
             _isBackendUrlValid.value = configRepository.validateBackendUrl(url)
-            if (_authState.value.isAuthorized) {
+            if (_isAuthenticated.value) {
                 fetchCurrentUser()
                 checkIsAdminInternal()
+                if (authStateManager.current.isAuthorized) {
+                    launch { restoreCredentialManager.ensureRestoreCredentialCreated() }
+                }
+            } else {
+                attemptForegroundRestoreIfNeeded()
             }
         }
     }
@@ -197,10 +258,30 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             _isBackendUrlValid.value = true
             _loginError.value = null
-            if (_authState.value.isAuthorized && _currentUser.value == null) {
-                fetchCurrentUser()
-                checkIsAdminInternal()
+            if (_isAuthenticated.value) {
+                if (_currentUser.value == null) {
+                    fetchCurrentUser()
+                    checkIsAdminInternal()
+                }
+                if (authStateManager.current.isAuthorized) {
+                    launch { restoreCredentialManager.ensureRestoreCredentialCreated() }
+                }
+            } else {
+                attemptForegroundRestoreIfNeeded()
             }
+        }
+    }
+
+    private suspend fun attemptForegroundRestoreIfNeeded() {
+        if (authStateManager.isAuthenticated) {
+            _isAuthenticated.value = true
+            return
+        }
+        val restored = restoreCredentialManager.attemptRestoreSignIn()
+        if (restored && authStateManager.isAuthenticated) {
+            _isAuthenticated.value = true
+            fetchCurrentUser()
+            checkIsAdminInternal()
         }
     }
 
@@ -211,7 +292,7 @@ class AuthViewModel @Inject constructor(
     }
 
     private suspend fun checkIsAdminInternal() {
-        if (_authState.value.isAuthorized) {
+        if (_isAuthenticated.value) {
             try {
                 val roles = userRepository.getCurrentUserRoles()
                 _userRoles.value = roles
@@ -242,25 +323,71 @@ class AuthViewModel @Inject constructor(
     fun handleAuthorizationResponse(intent: Intent) {
         viewModelScope.launch {
             val authState = authService.handleAuthorizationResponse(intent)
-            authStateManager.replace(authState)
+            try {
+                authStateManager.replace(authState)
+            } catch (e: IllegalStateException) {
+                Log.e("AuthViewModel", "Failed to securely persist AuthState after login", e)
+                _loginError.value = R.string.authviewmodel_error_could_not_connect_backend
+                _authState.value = AuthState()
+                _isAuthenticated.value = false
+                return@launch
+            }
             _authState.value = authState
+            _isAuthenticated.value = authStateManager.isAuthenticated
             // Sequentially fetch user then roles to avoid backend race conditions and ensure user creation
             fetchCurrentUser()
             checkIsAdminInternal()
+            if (authState.isAuthorized) {
+                launch {
+                    restoreCredentialManager.ensureRestoreCredentialCreated()
+                }
+            }
         }
     }
 
     fun logout(launcher: ActivityResultLauncher<Intent>) {
         viewModelScope.launch {
             val currentState = authStateManager.current
-            if (currentState.isAuthorized && currentState.idToken != null) {
-                authService.performEndSessionRequest(currentState.idToken!!, launcher)
+            val idToken = if (currentState.isAuthorized) currentState.idToken else null
+            val restoredSession = authStateManager.currentRestoredSession
+
+            if (restoredSession != null && !currentState.isAuthorized) {
+                // Immediately invalidate local state + generation so in-flight refreshes cannot resurrect the session,
+                // then revoke anonymously using the captured refresh token and matching credentialId.
+                val capturedCredentialId = restoredSession.credentialId
+                val capturedRefreshToken = restoredSession.refreshToken
+                authStateManager.clearAuthState()
+                _authState.value = AuthState()
+                _isAuthenticated.value = false
+                _isAdmin.value = false
+                _userRoles.value = emptyList()
+                _currentUser.value = null
+
+                restoreCredentialManager.clearRestoreCredential(
+                    revokeOnServer = true,
+                    credentialIdOverride = capturedCredentialId,
+                    refreshTokenOverride = capturedRefreshToken,
+                    useAuthenticatedRevoke = false
+                )
+            } else {
+                // Primary AppAuth session: revoke while Bearer token is still present, then launch
+                // Keycloak end-session redirect while ProfileScreen's logoutLauncher is still registered,
+                // and always clear local auth state afterward even if the redirect fails.
+                restoreCredentialManager.clearRestoreCredential(revokeOnServer = true)
+                if (idToken != null) {
+                    runCatching {
+                        authService.performEndSessionRequest(idToken, launcher)
+                    }.onFailure { e ->
+                        Log.w("AuthViewModel", "End-session redirect failed during logout", e)
+                    }
+                }
+                authStateManager.clearAuthState()
+                _authState.value = AuthState()
+                _isAuthenticated.value = false
+                _isAdmin.value = false
+                _userRoles.value = emptyList()
+                _currentUser.value = null
             }
-            authStateManager.clearAuthState()
-            _authState.value = AuthState()
-            _isAdmin.value = false
-            _userRoles.value = emptyList()
-            _currentUser.value = null
             checkBackendUrlValid()
         }
     }

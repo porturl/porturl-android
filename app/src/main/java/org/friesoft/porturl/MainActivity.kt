@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
+        (application as? PortUrlApplication)?.ensureTelemetryInitialized()
         
         // Keep the splash screen visible until user preferences are loaded from DataStore.
         // This prevents the "flash" of default colors before user settings are applied.

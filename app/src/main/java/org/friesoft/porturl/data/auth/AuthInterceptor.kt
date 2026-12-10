@@ -8,6 +8,7 @@ import net.openid.appauth.AppAuthConfiguration
 import net.openid.appauth.AuthorizationService
 import okhttp3.Interceptor
 import okhttp3.Response
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -15,36 +16,32 @@ import javax.inject.Singleton
 /**
  * An OkHttp Interceptor that adds the Authorization header with a valid bearer token to API requests.
  *
- * This interceptor is responsible for:
- * 1. Retrieving the current authentication state.
- * 2. If authenticated, using AppAuth's `performActionWithFreshTokens` to ensure the access
- * token is not expired. This will automatically refresh the token if necessary.
- * 3. Adding the fresh token to the request's `Authorization` header.
- * 4. Handling the asynchronous nature of token refresh within a synchronous interceptor chain
- * using a CountDownLatch.
+ * Supports both:
+ * - Primary Keycloak OAuth2/OIDC sessions managed by AppAuth ([AuthStateManager.current])
+ * - Backend-issued restored sessions obtained via Android Credential Manager Restore Credentials
+ *   ([AuthStateManager.currentRestoredSession])
  */
 @Singleton
 class AuthInterceptor @Inject constructor(
     private val authStateManager: AuthStateManager,
+    private val restoredSessionRefresher: RestoredSessionRefresher,
     private val sessionNotifier: SessionExpiredNotifier,
     @param:ApplicationContext private val context: Context,
     private val appAuthConfiguration: AppAuthConfiguration
 ) : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
-        var request = chain.request()
+        val request = chain.request()
         var attempt = 0
-        var response: Response? = null
-        var lastException: java.io.IOException? = null
+        var lastException: IOException? = null
 
         while (attempt < 3) {
             try {
-                response = proceedWithAuth(chain, request)
-                return response
-            } catch (e: java.io.IOException) {
+                return proceedWithAuth(chain, request)
+            } catch (e: IOException) {
                 lastException = e
                 if (e is java.net.UnknownHostException || e is java.net.SocketTimeoutException) {
-                    Log.w("AuthInterceptor", "Network error on attempt ${attempt + 1}: ${e.message}. Retrying...")
+                    Log.w(TAG, "Network error on attempt ${attempt + 1}: ${e.message}. Retrying...")
                     attempt++
                     if (attempt < 3) {
                         Thread.sleep(500L * attempt) // Exponential backoff
@@ -54,57 +51,139 @@ class AuthInterceptor @Inject constructor(
                 throw e
             }
         }
-        throw lastException ?: java.io.IOException("Unknown network error after retries")
+        throw lastException ?: IOException("Unknown network error after retries")
     }
 
     private fun proceedWithAuth(chain: Interceptor.Chain, originalRequest: okhttp3.Request): Response {
         val authState = authStateManager.current
-        var request = originalRequest
-
         if (authState.isAuthorized) {
-            val latch = CountDownLatch(1)
-            var newRequest: okhttp3.Request? = null
-            var transientRefreshError: Throwable? = null
-            val authService = AuthorizationService(context, appAuthConfiguration)
-
-            try {
-                authState.performActionWithFreshTokens(authService) { accessToken, _, ex ->
-                    try {
-                        if (ex != null) {
-                            Log.e("AuthInterceptor", "Token refresh failed. Type: ${ex.type}, Code: ${ex.code}, Error: ${ex.error}, Description: ${ex.errorDescription}", ex)
-                            if (isSessionExpiredAuthError(ex)) {
-                                runBlocking {
-                                    authStateManager.clearAuthState()
-                                    sessionNotifier.notifySessionExpired()
-                                }
-                            } else {
-                                transientRefreshError = ex
-                            }
-                        } else if (accessToken != null) {
-                            Log.d("AuthInterceptor", "Fresh token obtained: ${accessToken.take(10)}...")
-                            newRequest = chain.request().newBuilder()
-                                .header("Authorization", "Bearer $accessToken")
-                                .build()
-                            authStateManager.replace(authState)
-                        } else {
-                            Log.w("AuthInterceptor", "No access token and no exception.")
-                        }
-                    } finally {
-                        latch.countDown()
-                    }
-                }
-                latch.await()
-            } finally {
-                authService.dispose()
-            }
-
-            transientRefreshError?.let { error ->
-                throw java.io.IOException("Token refresh failed due to connectivity error", error)
-            }
-
-            newRequest?.let { request = it }
+            return proceedWithAppAuth(chain, originalRequest, authState)
         }
 
+        if (authStateManager.currentRestoredSession != null) {
+            return proceedWithRestoredSession(chain, originalRequest)
+        }
+
+        return chain.proceed(originalRequest)
+    }
+
+    private fun proceedWithAppAuth(
+        chain: Interceptor.Chain,
+        originalRequest: okhttp3.Request,
+        authState: net.openid.appauth.AuthState
+    ): Response {
+        var request = originalRequest
+        val latch = CountDownLatch(1)
+        var newRequest: okhttp3.Request? = null
+        var transientRefreshError: Throwable? = null
+        val authService = AuthorizationService(context, appAuthConfiguration)
+
+        try {
+            authState.performActionWithFreshTokens(authService) { accessToken, _, ex ->
+                try {
+                    if (ex != null) {
+                        Log.e(TAG, "Token refresh failed. Type: ${ex.type}, Code: ${ex.code}, Error: ${ex.error}, Description: ${ex.errorDescription}", ex)
+                        if (isSessionExpiredAuthError(ex)) {
+                            runBlocking {
+                                authStateManager.clearAuthState()
+                                sessionNotifier.notifySessionExpired()
+                            }
+                        } else {
+                            transientRefreshError = ex
+                        }
+                    } else if (accessToken != null) {
+                        Log.d(TAG, "Fresh token obtained: ${accessToken.take(10)}...")
+                        newRequest = chain.request().newBuilder()
+                            .header("Authorization", "Bearer $accessToken")
+                            .build()
+                        authStateManager.replace(authState)
+                    } else {
+                        Log.w(TAG, "No access token and no exception.")
+                    }
+                } finally {
+                    latch.countDown()
+                }
+            }
+            latch.await()
+        } finally {
+            authService.dispose()
+        }
+
+        transientRefreshError?.let { error ->
+            throw IOException("Token refresh failed due to connectivity error", error)
+        }
+
+        newRequest?.let { request = it }
         return chain.proceed(request)
+    }
+
+    private fun proceedWithRestoredSession(
+        chain: Interceptor.Chain,
+        originalRequest: okhttp3.Request
+    ): Response {
+        val initialResult = restoredSessionRefresher.ensureFreshAccessToken(forceRefresh = false)
+        val initialSuccess = when (initialResult) {
+            is RestoredSessionRefresher.RefreshResult.Success -> initialResult
+            is RestoredSessionRefresher.RefreshResult.SessionExpired -> {
+                expireSessionIfGenerationMatches(initialResult.generation)
+                return chain.proceed(originalRequest)
+            }
+            is RestoredSessionRefresher.RefreshResult.StaleSession -> {
+                return chain.proceed(originalRequest)
+            }
+            is RestoredSessionRefresher.RefreshResult.TransientError -> {
+                throw IOException("Restored session token refresh failed due to connectivity error", initialResult.cause)
+            }
+        }
+
+        val authenticatedRequest = originalRequest.newBuilder()
+            .header("Authorization", "Bearer ${initialSuccess.session.accessToken}")
+            .build()
+        val response = chain.proceed(authenticatedRequest)
+
+        if (response.code == 401) {
+            response.close()
+            when (
+                val retry = restoredSessionRefresher.ensureFreshAccessToken(
+                    forceRefresh = true,
+                    expectedGeneration = initialSuccess.generation
+                )
+            ) {
+                is RestoredSessionRefresher.RefreshResult.Success -> {
+                    val retriedRequest = originalRequest.newBuilder()
+                        .header("Authorization", "Bearer ${retry.session.accessToken}")
+                        .build()
+                    val retriedResponse = chain.proceed(retriedRequest)
+                    if (retriedResponse.code == 401) {
+                        expireSessionIfGenerationMatches(initialSuccess.generation)
+                    }
+                    return retriedResponse
+                }
+                is RestoredSessionRefresher.RefreshResult.SessionExpired -> {
+                    expireSessionIfGenerationMatches(initialSuccess.generation)
+                    return chain.proceed(originalRequest)
+                }
+                is RestoredSessionRefresher.RefreshResult.StaleSession -> {
+                    return chain.proceed(originalRequest)
+                }
+                is RestoredSessionRefresher.RefreshResult.TransientError -> {
+                    throw IOException("Restored session retry refresh failed", retry.cause)
+                }
+            }
+        }
+
+        return response
+    }
+
+    private fun expireSessionIfGenerationMatches(expectedGeneration: Long) {
+        if (authStateManager.clearAuthStateIfGenerationMatches(expectedGeneration)) {
+            runBlocking {
+                sessionNotifier.notifySessionExpired()
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "AuthInterceptor"
     }
 }

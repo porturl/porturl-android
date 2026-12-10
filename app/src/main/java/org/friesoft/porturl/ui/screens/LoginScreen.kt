@@ -82,7 +82,7 @@ fun LoginScreen(
     onActivateVpn: () -> Unit = {},
     onRetryBackendCheck: () -> Unit = {}
 ) {
-    val authState by authViewModel.authState.collectAsStateWithLifecycle()
+    val isAuthenticated by authViewModel.isAuthenticated.collectAsStateWithLifecycle()
     val loginErrorResId by authViewModel.loginError.collectAsStateWithLifecycle()
     val isBackendUrlValid by authViewModel.isBackendUrlValid.collectAsStateWithLifecycle()
     val configuredBackendUrl by authViewModel.backendUrl.collectAsStateWithLifecycle()
@@ -111,10 +111,10 @@ fun LoginScreen(
         }
     }
 
-    // This effect runs whenever the authState changes.
-    // If the user becomes authorized, it navigates them to the main app screen.
-    LaunchedEffect(authState) {
-        if (authState.isAuthorized) {
+    // This effect runs whenever authentication state changes.
+    // If the user becomes authorized (via SSO or Restore Credentials), navigate to the main app screen.
+    LaunchedEffect(isAuthenticated) {
+        if (isAuthenticated) {
             navigator.navigate(Routes.AppList)
         }
     }

@@ -50,7 +50,8 @@ import org.friesoft.porturl.viewmodels.ConnectivityViewModel
 fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
     val authViewModel: AuthViewModel = hiltViewModel()
     val connectivityViewModel: ConnectivityViewModel = hiltViewModel()
-    val authState by authViewModel.authState.collectAsStateWithLifecycle()
+    val isAuthenticated by authViewModel.isAuthenticated.collectAsStateWithLifecycle()
+    val isRestoringSession by authViewModel.isRestoringSession.collectAsStateWithLifecycle()
 
     val showSessionExpiredDialog by authViewModel.showSessionExpiredDialog.collectAsStateWithLifecycle()
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
@@ -109,7 +110,7 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
         )
     }
 
-    val userKey = (currentUser?.providerUserId ?: currentUser?.id?.toString() ?: "anonymous") + "_" + authState.isAuthorized
+    val userKey = (currentUser?.providerUserId ?: currentUser?.id?.toString() ?: "anonymous") + "_" + isAuthenticated
 
     key(userKey) {
         val navigationState = rememberNavigationState(
@@ -127,7 +128,7 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
         val activeCategoryDetailId by sharedViewModel.activeCategoryDetailId.collectAsStateWithLifecycle()
         var showBackendStatusSheet by remember { mutableStateOf(false) }
 
-        LaunchedEffect(backendUrl, authState.isAuthorized) {
+        LaunchedEffect(backendUrl, isAuthenticated) {
             settingsViewModel.refreshBackendInfo()
         }
 
@@ -135,27 +136,20 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
             connectivityViewModel.backendRecoveredEvents.collect {
                 authViewModel.onBackendRecovered()
                 settingsViewModel.refreshBackendInfo()
-                if (authState.isAuthorized) {
+                if (authViewModel.isAuthenticated.value) {
                     sharedViewModel.triggerRefreshAppList()
                 }
             }
         }
 
-        // Initial Auth Check and Redirection
-        LaunchedEffect(Unit) {
-            if (!authState.isAuthorized) {
-                navigator.navigate(Routes.Login)
-            }
-        }
-
-        // Continuous Auth Check
-        LaunchedEffect(authState.isAuthorized) {
-            if (!authState.isAuthorized) {
-                 val currentRoute = navigationState.topLevelRoute
-                 if (currentRoute != Routes.Login) {
-                     navigationState.clearAllBackStacks()
-                     navigator.navigate(Routes.Login)
-                 }
+        // Initial & continuous Auth Check (waits for Tier 2 restore attempt before redirecting to Login)
+        LaunchedEffect(isAuthenticated, isRestoringSession) {
+            if (!isRestoringSession && !isAuthenticated) {
+                val currentRoute = navigationState.topLevelRoute
+                if (currentRoute != Routes.Login) {
+                    navigationState.clearAllBackStacks()
+                    navigator.navigate(Routes.Login)
+                }
             }
         }
 

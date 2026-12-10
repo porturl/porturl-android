@@ -1,0 +1,160 @@
+package org.friesoft.porturl.data.auth
+
+import android.util.Log
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.friesoft.porturl.client.api.RestoreCredentialApi
+import org.friesoft.porturl.client.model.RestoredSessionRefreshRequest
+import org.friesoft.porturl.data.repository.SettingsRepository
+import java.io.IOException
+import javax.inject.Inject
+import javax.inject.Named
+import javax.inject.Singleton
+
+/**
+ * Refreshes backend-issued [RestoredSession] tokens using the unauthenticated Retrofit client,
+ * keeping [AuthInterceptor] free of dependency cycles with authenticated APIs.
+ */
+@Singleton
+class RestoredSessionRefresher @Inject constructor(
+    @param:Named("unauthenticated_restore_api") private val unauthenticatedApi: RestoreCredentialApi,
+    private val authStateManager: AuthStateManager,
+    private val settingsRepository: SettingsRepository
+) {
+    private val refreshLock = Any()
+
+    sealed interface RefreshResult {
+        data class Success(val session: RestoredSession, val generation: Long) : RefreshResult
+        data class SessionExpired(val generation: Long) : RefreshResult
+        data object StaleSession : RefreshResult
+        data class TransientError(val cause: Throwable) : RefreshResult
+    }
+
+    /**
+     * Ensures the current [RestoredSession] has a non-expired access token bound to the currently
+     * configured backend URL. Synchronized so concurrent API requests share a single rotation.
+     *
+     * When [expectedGeneration] is provided (e.g. during a 401 retry), returns
+     * [RefreshResult.StaleSession] if the active session generation has already changed.
+     */
+    fun ensureFreshAccessToken(
+        forceRefresh: Boolean = false,
+        expectedGeneration: Long? = null
+    ): RefreshResult {
+        val initialGeneration = authStateManager.currentSessionGeneration
+        if (expectedGeneration != null && initialGeneration != expectedGeneration) {
+            return RefreshResult.StaleSession
+        }
+        val current = authStateManager.currentRestoredSession
+            ?: return RefreshResult.SessionExpired(initialGeneration)
+        val currentBackendUrl = resolveCurrentBackendUrl()
+        if (!current.matchesBackendUrl(currentBackendUrl)) {
+            Log.w(TAG, "Restored session backendUrl does not match current backend; expiring session")
+            return RefreshResult.SessionExpired(initialGeneration)
+        }
+        if (!forceRefresh && !current.isAccessTokenExpired()) {
+            return RefreshResult.Success(current, initialGeneration)
+        }
+
+        synchronized(refreshLock) {
+            return refreshLocked(current, currentBackendUrl, initialGeneration, forceRefresh, expectedGeneration)
+        }
+    }
+
+    private fun refreshLocked(
+        initialSession: RestoredSession,
+        currentBackendUrl: String,
+        initialGeneration: Long,
+        forceRefresh: Boolean,
+        expectedGeneration: Long?
+    ): RefreshResult {
+        val startGeneration = authStateManager.currentSessionGeneration
+        if (startGeneration != initialGeneration || (expectedGeneration != null && startGeneration != expectedGeneration)) {
+            return RefreshResult.StaleSession
+        }
+        val latest = authStateManager.currentRestoredSession
+            ?: return RefreshResult.SessionExpired(startGeneration)
+        if (!latest.matchesBackendUrl(currentBackendUrl)) {
+            return RefreshResult.SessionExpired(startGeneration)
+        }
+        if (isAlreadyFresh(latest, initialSession, forceRefresh)) {
+            return RefreshResult.Success(latest, startGeneration)
+        }
+        return executeRefresh(latest, currentBackendUrl, startGeneration)
+    }
+
+    private fun isAlreadyFresh(
+        latest: RestoredSession,
+        initialSession: RestoredSession,
+        forceRefresh: Boolean
+    ): Boolean {
+        if (latest.isAccessTokenExpired()) {
+            return false
+        }
+        return !forceRefresh || latest.accessToken != initialSession.accessToken
+    }
+
+    private fun executeRefresh(
+        latest: RestoredSession,
+        currentBackendUrl: String,
+        startGeneration: Long
+    ): RefreshResult {
+        return try {
+            val response = runBlocking {
+                unauthenticatedApi.refreshRestoredSession(
+                    RestoredSessionRefreshRequest(refreshToken = latest.refreshToken)
+                )
+            }
+            handleRefreshResponse(response, latest, currentBackendUrl, startGeneration)
+        } catch (e: Exception) {
+            Log.w(TAG, "Network/error refreshing restored session", e)
+            RefreshResult.TransientError(e)
+        }
+    }
+
+    private fun handleRefreshResponse(
+        response: retrofit2.Response<org.friesoft.porturl.client.model.RestoredSessionResponse>,
+        latest: RestoredSession,
+        currentBackendUrl: String,
+        startGeneration: Long
+    ): RefreshResult {
+        if (response.isSuccessful) {
+            val body = response.body()
+                ?: return RefreshResult.TransientError(IOException("Empty refresh response body"))
+            val refreshed = RestoredSession(
+                accessToken = body.accessToken,
+                refreshToken = body.refreshToken,
+                expiresAtEpochSeconds = (System.currentTimeMillis() / 1000L) + body.expiresIn,
+                credentialId = body.credentialId ?: latest.credentialId,
+                backendUrl = RestoredSession.normalizeBackendUrl(currentBackendUrl)
+            )
+            val saved = authStateManager.saveRestoredSessionIfGenerationMatches(startGeneration, refreshed)
+            if (saved) {
+                Log.d(TAG, "Restored session access token refreshed")
+                return RefreshResult.Success(refreshed, startGeneration)
+            }
+            if (authStateManager.currentSessionGeneration != startGeneration) {
+                return RefreshResult.StaleSession
+            }
+            return RefreshResult.TransientError(IOException("Failed to securely persist refreshed session"))
+        }
+        if (response.code() == 401 || response.code() == 403) {
+            Log.w(TAG, "Restored session refresh rejected (${response.code()}); session expired")
+            return if (authStateManager.currentSessionGeneration != startGeneration) {
+                RefreshResult.StaleSession
+            } else {
+                RefreshResult.SessionExpired(startGeneration)
+            }
+        }
+        Log.w(TAG, "Transient HTTP error refreshing restored session: ${response.code()}")
+        return RefreshResult.TransientError(IOException("HTTP ${response.code()} refreshing restored session"))
+    }
+
+    private fun resolveCurrentBackendUrl(): String = runBlocking {
+        settingsRepository.backendUrl.first()
+    }
+
+    companion object {
+        private const val TAG = "RestoredSessionRefresher"
+    }
+}
