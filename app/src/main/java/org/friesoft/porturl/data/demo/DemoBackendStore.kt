@@ -160,7 +160,7 @@ class DemoBackendStore @Inject constructor(
 
         val result = orderedIds.mapIndexedNotNull { idx, catId ->
             val cat = categories[catId] ?: return@mapIndexedNotNull null
-            val catAppIds = layout?.categoryAppIds?.get(catId) ?: cat.appIds
+            val catAppIds: List<Long> = layout?.categoryAppIds?.get(catId) ?: cat.appIds
             val hasVisibleApps = catAppIds.any { it in visibleAppIds }
             if (!includeEmpty && !hasVisibleApps) {
                 return@mapIndexedNotNull null
@@ -1157,7 +1157,7 @@ class DemoBackendStore @Inject constructor(
     private fun StoredApplication.toDto(userId: Long): Application {
         val layout = userLayouts[userId]
         val assignedCategories = categories.values.filter { cat ->
-            val list = layout?.categoryAppIds?.get(cat.id) ?: cat.appIds
+            val list: List<Long> = layout?.categoryAppIds?.get(cat.id) ?: cat.appIds
             id in list
         }.map { it.toDto() }
 
