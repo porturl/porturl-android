@@ -300,4 +300,26 @@
     <string name="settings_vpn_toggle_key_visibility">Schlüssel ein-/ausblenden</string>
     <string name="login_activating_vpn">Backend nicht direkt erreichbar. VPN wird aktiviert…</string>
 
+    <!-- Demo Mode -->
+    <string name="login_try_demo_button">Demo-Modus testen</string>
+    <string name="login_try_demo_hint">Entdecken Sie porturl mit lokalen Beispieldaten – kein Server erforderlich.</string>
+    <string name="demo_banner_label">Demo-Modus · Lokale Beispieldaten</string>
+    <string name="demo_exit_button">Beenden</string>
+    <string name="demo_status_title">Demo-Modus (Lokal)</string>
+    <string name="demo_status_subtitle">Läuft offline mit lokalen Beispieldaten</string>
+    <string name="demo_status_description">Alle Änderungen bleiben auf diesem Gerät und werden beim Beenden des Demo-Modus zurückgesetzt.</string>
+    <string name="demo_reset_data_button">Demodaten zurücksetzen</string>
+    <string name="demo_exit_mode_button">Demo-Modus beenden</string>
+    <string name="demo_data_reset_message">Demodaten auf Standard zurückgesetzt</string>
+    <string name="demo_persona_title">Demo-Rolle</string>
+    <string name="demo_persona_hint">Rolle wechseln, um Admin-Funktionen mit der normalen Benutzeransicht zu vergleichen.</string>
+    <string name="demo_persona_admin">Administrator</string>
+    <string name="demo_persona_user">Benutzer</string>
+    <string name="settings_demo_title">Demo-Modus</string>
+    <string name="settings_demo_description">Sie testen porturl mit lokalen Beispieldaten. Änderungen werden nur im Arbeitsspeicher gespeichert.</string>
+    <string name="settings_demo_server_disabled">Die Backend-Konfiguration ist im Demo-Modus deaktiviert. Beenden Sie den Demo-Modus, um Ihren eigenen Server zu verbinden.</string>
+    <string name="settings_demo_vpn_disabled">VPN-Einstellungen sind im Demo-Modus deaktiviert und Ihre gespeicherte VPN-Konfiguration bleibt unverändert.</string>
+    <string name="settings_demo_telemetry_disabled">Telemetrie ist im Demo-Modus deaktiviert.</string>
+    <string name="settings_demo_connect_real_server">Mit eigenem Server verbinden</string>
+
 </resources>

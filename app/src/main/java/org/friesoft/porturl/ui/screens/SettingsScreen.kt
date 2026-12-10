@@ -109,7 +109,8 @@ import kotlin.system.exitProcess
 @Composable
 fun SettingsScreen(
     navigator: Navigator,
-    viewModel: SettingsViewModel = hiltViewModel()
+    viewModel: SettingsViewModel = hiltViewModel(),
+    onExitDemoMode: () -> Unit = {}
 ) {
     val userPreferences by viewModel.userPreferences.collectAsStateWithLifecycle()
     val vpnConfig by viewModel.vpnConfig.collectAsStateWithLifecycle()
@@ -119,6 +120,7 @@ fun SettingsScreen(
     val validationState by viewModel.validationState.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingState.collectAsStateWithLifecycle()
     val isAdmin by viewModel.isAdmin.collectAsStateWithLifecycle()
+    val isDemoMode by viewModel.isDemoMode.collectAsStateWithLifecycle()
     val backendUrl by viewModel.backendUrl.collectAsStateWithLifecycle(
         initialValue = org.friesoft.porturl.data.repository.SettingsRepository.DEFAULT_BACKEND_URL
     )
@@ -270,28 +272,47 @@ fun SettingsScreen(
                         Spacer(modifier = Modifier.height(0.dp))
                     }
 
+                    if (isDemoMode) {
+                        item {
+                            SettingsSection {
+                                DemoModeSettings(
+                                    onResetDemoData = { viewModel.resetDemoData() },
+                                    onExitDemoMode = onExitDemoMode
+                                )
+                            }
+                        }
+                    }
+
                     item {
                         SettingsSection {
-                            ServerSettings(viewModel = viewModel)
+                            if (isDemoMode) {
+                                DemoDisabledServerSettings(onExitDemoMode = onExitDemoMode)
+                            } else {
+                                ServerSettings(viewModel = viewModel)
+                            }
                         }
                     }
                     item {
                         SettingsSection {
-                            VpnSettings(
-                                vpnConfig = vpnConfig,
-                                vpnEnvironment = vpnEnvironment,
-                                backendStatus = backendStatus,
-                                onSaveVpnConfig = { viewModel.saveVpnConfig(it) },
-                                onTestConnect = { viewModel.testVpnConnect(it) },
-                                onTestDisconnect = { viewModel.testVpnDisconnect(it) },
-                                onRefreshEnvironment = { viewModel.refreshVpnEnvironment() },
-                                onOpenVpnApp = { viewModel.openVpnApp(it) },
-                                onOpenVpnAppAndConnect = { provider, config ->
-                                    viewModel.openVpnAppAndConnect(provider, config)
-                                },
-                                onOpenVpnAppSettings = { viewModel.openVpnAppSettings(it) },
-                                onOpenAppSettings = { viewModel.openAppPermissionSettings() }
-                            )
+                            if (isDemoMode) {
+                                DemoDisabledVpnSettings()
+                            } else {
+                                VpnSettings(
+                                    vpnConfig = vpnConfig,
+                                    vpnEnvironment = vpnEnvironment,
+                                    backendStatus = backendStatus,
+                                    onSaveVpnConfig = { viewModel.saveVpnConfig(it) },
+                                    onTestConnect = { viewModel.testVpnConnect(it) },
+                                    onTestDisconnect = { viewModel.testVpnDisconnect(it) },
+                                    onRefreshEnvironment = { viewModel.refreshVpnEnvironment() },
+                                    onOpenVpnApp = { viewModel.openVpnApp(it) },
+                                    onOpenVpnAppAndConnect = { provider, config ->
+                                        viewModel.openVpnAppAndConnect(provider, config)
+                                    },
+                                    onOpenVpnAppSettings = { viewModel.openVpnAppSettings(it) },
+                                    onOpenAppSettings = { viewModel.openAppPermissionSettings() }
+                                )
+                            }
                         }
                     }
                     item {
@@ -330,14 +351,18 @@ fun SettingsScreen(
                     }
                     item {
                         SettingsSection {
-                            TelemetrySettings(
-                                telemetryEnabled = prefs.telemetryEnabled,
-                                telemetryInfo = settingsState.telemetryInfo,
-                                onTelemetryEnabledChange = {
-                                    viewModel.saveTelemetryEnabled(it)
-                                    showRestartDialog = true
-                                }
-                            )
+                            if (isDemoMode) {
+                                DemoDisabledTelemetrySettings()
+                            } else {
+                                TelemetrySettings(
+                                    telemetryEnabled = prefs.telemetryEnabled,
+                                    telemetryInfo = settingsState.telemetryInfo,
+                                    onTelemetryEnabledChange = {
+                                        viewModel.saveTelemetryEnabled(it)
+                                        showRestartDialog = true
+                                    }
+                                )
+                            }
                         }
                     }
                     if (isAdmin) {
@@ -1516,4 +1541,78 @@ private fun VpnProviderOptionRow(
         }
     }
 }
+
+@Composable
+private fun DemoModeSettings(
+    onResetDemoData: () -> Unit,
+    onExitDemoMode: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionTitle(stringResource(id = R.string.settings_demo_title))
+        Text(
+            text = stringResource(id = R.string.settings_demo_description),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedButton(
+            onClick = onResetDemoData,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(stringResource(id = R.string.demo_reset_data_button))
+        }
+        Button(
+            onClick = onExitDemoMode,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.error,
+                contentColor = MaterialTheme.colorScheme.onError
+            )
+        ) {
+            Text(stringResource(id = R.string.demo_exit_mode_button))
+        }
+    }
+}
+
+@Composable
+private fun DemoDisabledServerSettings(onExitDemoMode: () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionTitle(stringResource(id = R.string.settings_server_title))
+        Text(
+            text = stringResource(id = R.string.settings_demo_server_disabled),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedButton(
+            onClick = onExitDemoMode,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(stringResource(id = R.string.settings_demo_connect_real_server))
+        }
+    }
+}
+
+@Composable
+private fun DemoDisabledVpnSettings() {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle(stringResource(id = R.string.settings_vpn_title))
+        Text(
+            text = stringResource(id = R.string.settings_demo_vpn_disabled),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun DemoDisabledTelemetrySettings() {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionTitle(stringResource(id = R.string.settings_telemetry_title))
+        Text(
+            text = stringResource(id = R.string.settings_demo_telemetry_disabled),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
 

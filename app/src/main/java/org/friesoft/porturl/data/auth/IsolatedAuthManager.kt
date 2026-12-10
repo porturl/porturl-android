@@ -13,6 +13,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.friesoft.porturl.client.api.UserApi
+import org.friesoft.porturl.data.demo.DemoModeManager
 import org.friesoft.porturl.data.repository.SettingsRepository
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -23,7 +24,8 @@ class IsolatedAuthManager @Inject constructor(
     private val userApi: UserApi,
     private val settingsRepository: SettingsRepository,
     private val authStateManager: AuthStateManager,
-    private val authService: AuthService
+    private val authService: AuthService,
+    private val demoModeManager: DemoModeManager
 ) {
     private val TAG = "IsolatedAuthManager"
     private var client: CustomTabsClient? = null
@@ -54,6 +56,17 @@ class IsolatedAuthManager @Inject constructor(
     }
 
     suspend fun openIsolatedLink(targetUrl: String) {
+        if (demoModeManager.isDemoMode.value) {
+            Log.d(TAG, "Demo Mode: opening link directly in Custom Tab: $targetUrl")
+            val validUrl = if (!targetUrl.startsWith("http://") && !targetUrl.startsWith("https://")) {
+                "https://$targetUrl"
+            } else {
+                targetUrl
+            }
+            launchCustomTab(validUrl.toUri())
+            return
+        }
+
         Log.d(TAG, "Opening isolated link: $targetUrl")
         val ticket = withContext(Dispatchers.IO) {
             ensureFreshTokens()

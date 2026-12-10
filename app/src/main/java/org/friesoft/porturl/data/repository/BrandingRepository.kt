@@ -79,4 +79,8 @@ class BrandingRepository @Inject constructor(
             throw Exception("Failed to reset branding: ${response.code()}")
         }
     }
+
+    fun clearBranding() {
+        _branding.value = null
+    }
 }

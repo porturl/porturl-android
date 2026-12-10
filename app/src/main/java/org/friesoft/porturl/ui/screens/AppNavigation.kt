@@ -50,7 +50,10 @@ import org.friesoft.porturl.viewmodels.ConnectivityViewModel
 fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
     val authViewModel: AuthViewModel = hiltViewModel()
     val connectivityViewModel: ConnectivityViewModel = hiltViewModel()
-    val authState by authViewModel.authState.collectAsStateWithLifecycle()
+    val isAuthenticated by authViewModel.isAuthenticated.collectAsStateWithLifecycle()
+    val isDemoMode by authViewModel.isDemoMode.collectAsStateWithLifecycle()
+    val demoPersona by authViewModel.demoPersona.collectAsStateWithLifecycle()
+    val demoDataRevision by authViewModel.demoDataRevision.collectAsStateWithLifecycle()
 
     val showSessionExpiredDialog by authViewModel.showSessionExpiredDialog.collectAsStateWithLifecycle()
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
@@ -86,8 +89,8 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
         }
     }
 
-    LaunchedEffect(Unit) {
-        if (!hasRequestedLocalNetwork && !isLocalNetworkPermissionGranted(context)) {
+    LaunchedEffect(isDemoMode) {
+        if (!isDemoMode && !hasRequestedLocalNetwork && !isLocalNetworkPermissionGranted(context)) {
             hasRequestedLocalNetwork = true
             requestLocalNetworkPermission()
         }
@@ -109,7 +112,8 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
         )
     }
 
-    val userKey = (currentUser?.providerUserId ?: currentUser?.id?.toString() ?: "anonymous") + "_" + authState.isAuthorized
+    val userKey = (currentUser?.providerUserId ?: currentUser?.id?.toString() ?: "anonymous") +
+        "_" + isAuthenticated + "_" + isDemoMode + "_" + demoPersona.name
 
     key(userKey) {
         val navigationState = rememberNavigationState(
@@ -127,15 +131,21 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
         val activeCategoryDetailId by sharedViewModel.activeCategoryDetailId.collectAsStateWithLifecycle()
         var showBackendStatusSheet by remember { mutableStateOf(false) }
 
-        LaunchedEffect(backendUrl, authState.isAuthorized) {
+        LaunchedEffect(backendUrl, isAuthenticated, isDemoMode) {
             settingsViewModel.refreshBackendInfo()
+        }
+
+        LaunchedEffect(demoDataRevision) {
+            if (isDemoMode && demoDataRevision > 0L) {
+                sharedViewModel.triggerRefreshAppList()
+            }
         }
 
         LaunchedEffect(Unit) {
             connectivityViewModel.backendRecoveredEvents.collect {
                 authViewModel.onBackendRecovered()
                 settingsViewModel.refreshBackendInfo()
-                if (authState.isAuthorized) {
+                if (isAuthenticated) {
                     sharedViewModel.triggerRefreshAppList()
                 }
             }
@@ -143,14 +153,14 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
 
         // Initial Auth Check and Redirection
         LaunchedEffect(Unit) {
-            if (!authState.isAuthorized) {
+            if (!isAuthenticated) {
                 navigator.navigate(Routes.Login)
             }
         }
 
         // Continuous Auth Check
-        LaunchedEffect(authState.isAuthorized) {
-            if (!authState.isAuthorized) {
+        LaunchedEffect(isAuthenticated) {
+            if (!isAuthenticated) {
                  val currentRoute = navigationState.topLevelRoute
                  if (currentRoute != Routes.Login) {
                      navigationState.clearAllBackStacks()
@@ -165,6 +175,7 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
                 vpnConfig = vpnConfig,
                 vpnEnvironment = vpnEnvironment,
                 showOpenSettingsButton = navigationState.topLevelRoute != Routes.Settings,
+                isDemoMode = isDemoMode,
                 onDismiss = { showBackendStatusSheet = false },
                 onRetry = { connectivityViewModel.retryNow(allowAutoVpn = false) },
                 onConnectVpn = { connectivityViewModel.activateVpn() },
@@ -178,7 +189,9 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
                 onLocalNetworkPermissionGranted = {
                     authViewModel.onLocalNetworkPermissionGranted()
                     connectivityViewModel.retryNow(allowAutoVpn = false)
-                }
+                },
+                onResetDemoData = { authViewModel.resetDemoData() },
+                onExitDemoMode = { authViewModel.exitDemoMode() }
             )
         }
 
@@ -203,7 +216,9 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
             onBackendStatusClick = {
                 connectivityViewModel.refreshVpnEnvironment()
                 showBackendStatusSheet = true
-            }
+            },
+            isDemoMode = isDemoMode,
+            onExitDemoMode = { authViewModel.exitDemoMode() }
         ) { onAppListInteraction ->
             val entryProvider = entryProvider {
                 entry<Routes.Login> {
@@ -221,7 +236,10 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
                     )
                 }
                 entry<Routes.Settings> {
-                    SettingsScreen(navigator)
+                    SettingsScreen(
+                        navigator = navigator,
+                        onExitDemoMode = { authViewModel.exitDemoMode() }
+                    )
                 }
                 entry<Routes.AppList> {
                     ApplicationListRoute(

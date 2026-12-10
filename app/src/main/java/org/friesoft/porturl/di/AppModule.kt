@@ -71,10 +71,16 @@ object AppModule {
     private fun createOkHttpClient(
         context: Context,
         dynamicBaseUrlInterceptor: org.friesoft.porturl.data.auth.DynamicBaseUrlInterceptor,
-        authInterceptor: AuthInterceptor? = null
+        authInterceptor: AuthInterceptor? = null,
+        demoImageInterceptor: org.friesoft.porturl.data.demo.DemoImageInterceptor? = null
     ): OkHttpClient {
         val logging = HttpLoggingInterceptor().setLevel(HttpLoggingInterceptor.Level.BODY)
         val builder = OkHttpClient.Builder()
+            .apply {
+                if (demoImageInterceptor != null) {
+                    addInterceptor(demoImageInterceptor)
+                }
+            }
             .addInterceptor(dynamicBaseUrlInterceptor)
             .apply {
                 if (authInterceptor != null) {
@@ -127,14 +133,19 @@ object AppModule {
         return builder.build()
     }
 
-    // --- CLIENT FOR UNAUTHENTICATED CALLS (e.g., fetching config) ---
+    // --- CLIENT FOR UNAUTHENTICATED CALLS (e.g., fetching config & Coil images) ---
     @Singleton
     @Provides
     @Named("unauthenticated_client")
     fun provideUnauthenticatedOkHttpClient(
         @ApplicationContext context: Context,
-        dynamicBaseUrlInterceptor: org.friesoft.porturl.data.auth.DynamicBaseUrlInterceptor
-    ): OkHttpClient = createOkHttpClient(context, dynamicBaseUrlInterceptor)
+        dynamicBaseUrlInterceptor: org.friesoft.porturl.data.auth.DynamicBaseUrlInterceptor,
+        demoImageInterceptor: org.friesoft.porturl.data.demo.DemoImageInterceptor
+    ): OkHttpClient = createOkHttpClient(
+        context = context,
+        dynamicBaseUrlInterceptor = dynamicBaseUrlInterceptor,
+        demoImageInterceptor = demoImageInterceptor
+    )
 
     @Singleton
     @Provides
@@ -216,33 +227,75 @@ object AppModule {
 
     @Singleton
     @Provides
-    fun provideApplicationApi(@Named("authenticated_retrofit") retrofit: Retrofit): ApplicationApi =
-        retrofit.create(ApplicationApi::class.java)
+    fun provideApplicationApi(
+        @Named("authenticated_retrofit") retrofit: Retrofit,
+        demoModeManager: org.friesoft.porturl.data.demo.DemoModeManager,
+        demoStore: org.friesoft.porturl.data.demo.DemoBackendStore
+    ): ApplicationApi = org.friesoft.porturl.data.demo.DelegatingApplicationApi(
+        realApi = retrofit.create(ApplicationApi::class.java),
+        demoModeManager = demoModeManager,
+        demoStore = demoStore
+    )
 
     @Singleton
     @Provides
-    fun provideCategoryApi(@Named("authenticated_retrofit") retrofit: Retrofit): CategoryApi =
-        retrofit.create(CategoryApi::class.java)
+    fun provideCategoryApi(
+        @Named("authenticated_retrofit") retrofit: Retrofit,
+        demoModeManager: org.friesoft.porturl.data.demo.DemoModeManager,
+        demoStore: org.friesoft.porturl.data.demo.DemoBackendStore
+    ): CategoryApi = org.friesoft.porturl.data.demo.DelegatingCategoryApi(
+        realApi = retrofit.create(CategoryApi::class.java),
+        demoModeManager = demoModeManager,
+        demoStore = demoStore
+    )
 
     @Singleton
     @Provides
-    fun provideUserApi(@Named("authenticated_retrofit") retrofit: Retrofit): UserApi =
-        retrofit.create(UserApi::class.java)
+    fun provideUserApi(
+        @Named("authenticated_retrofit") retrofit: Retrofit,
+        demoModeManager: org.friesoft.porturl.data.demo.DemoModeManager,
+        demoStore: org.friesoft.porturl.data.demo.DemoBackendStore
+    ): UserApi = org.friesoft.porturl.data.demo.DelegatingUserApi(
+        realApi = retrofit.create(UserApi::class.java),
+        demoModeManager = demoModeManager,
+        demoStore = demoStore
+    )
 
     @Singleton
     @Provides
-    fun provideImageApi(@Named("authenticated_retrofit") retrofit: Retrofit): ImageApi =
-        retrofit.create(ImageApi::class.java)
+    fun provideImageApi(
+        @Named("authenticated_retrofit") retrofit: Retrofit,
+        demoModeManager: org.friesoft.porturl.data.demo.DemoModeManager,
+        demoStore: org.friesoft.porturl.data.demo.DemoBackendStore
+    ): ImageApi = org.friesoft.porturl.data.demo.DelegatingImageApi(
+        realApi = retrofit.create(ImageApi::class.java),
+        demoModeManager = demoModeManager,
+        demoStore = demoStore
+    )
 
     @Singleton
     @Provides
-    fun provideAdminApi(@Named("admin_retrofit") retrofit: Retrofit): AdminApi =
-        retrofit.create(AdminApi::class.java)
+    fun provideAdminApi(
+        @Named("admin_retrofit") retrofit: Retrofit,
+        demoModeManager: org.friesoft.porturl.data.demo.DemoModeManager,
+        demoStore: org.friesoft.porturl.data.demo.DemoBackendStore
+    ): AdminApi = org.friesoft.porturl.data.demo.DelegatingAdminApi(
+        realApi = retrofit.create(AdminApi::class.java),
+        demoModeManager = demoModeManager,
+        demoStore = demoStore
+    )
 
     @Singleton
     @Provides
-    fun provideBrandingApi(@Named("unauthenticated_retrofit") retrofit: Retrofit): BrandingApi =
-        retrofit.create(BrandingApi::class.java)
+    fun provideBrandingApi(
+        @Named("unauthenticated_retrofit") retrofit: Retrofit,
+        demoModeManager: org.friesoft.porturl.data.demo.DemoModeManager,
+        demoStore: org.friesoft.porturl.data.demo.DemoBackendStore
+    ): BrandingApi = org.friesoft.porturl.data.demo.DelegatingBrandingApi(
+        realApi = retrofit.create(BrandingApi::class.java),
+        demoModeManager = demoModeManager,
+        demoStore = demoStore
+    )
 
     @Provides
     @Singleton

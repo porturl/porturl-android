@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.friesoft.porturl.AppLocaleManager
@@ -23,6 +24,8 @@ import org.friesoft.porturl.appLanguages
 import org.friesoft.porturl.client.model.Branding
 import org.friesoft.porturl.client.model.BrandingUpdateRequest
 import org.friesoft.porturl.client.model.IconCatalogEntry
+import org.friesoft.porturl.data.demo.DemoBackendStore
+import org.friesoft.porturl.data.demo.DemoModeManager
 import org.friesoft.porturl.data.model.ColorSource
 import org.friesoft.porturl.data.model.CustomColors
 import org.friesoft.porturl.data.model.ThemeMode
@@ -67,15 +70,25 @@ class SettingsViewModel @Inject constructor(
     private val appLocaleManager: AppLocaleManager,
     private val connectivityMonitor: BackendConnectivityMonitor,
     private val vpnController: VpnController,
+    private val demoModeManager: DemoModeManager,
+    private val demoBackendStore: DemoBackendStore,
     @param:javax.inject.Named("yaml_mapper") private val yamlMapper: com.fasterxml.jackson.databind.ObjectMapper,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
 
+    val isDemoMode: StateFlow<Boolean> = demoModeManager.isDemoMode
+
     /**
-     * A Flow that emits the current backend URL string. The UI collects this Flow to
-     * display the currently saved backend URL.
+     * A Flow that emits the effective backend URL string (or the synthetic Demo Mode URL while
+     * Demo Mode is active so icons, avatars, and logos resolve locally without touching persisted settings).
      */
-    val backendUrl: Flow<String> = settingsRepository.backendUrl
+    val backendUrl: Flow<String> = combine(
+        settingsRepository.backendUrl,
+        demoModeManager.isDemoMode
+    ) { savedUrl, isDemo ->
+        if (isDemo) DemoModeManager.DEMO_BACKEND_URL else savedUrl
+    }
+
     val userPreferences: StateFlow<UserPreferences?> = settingsRepository.userPreferences
         .stateIn(
             scope = viewModelScope,
@@ -113,6 +126,7 @@ class SettingsViewModel @Inject constructor(
 
     init {
         observeBranding()
+        observeDemoMode()
         loadInitialLanguage()
         loadBackendInfo()
         checkAdminStatus()
@@ -120,15 +134,35 @@ class SettingsViewModel @Inject constructor(
         connectivityMonitor.refreshVpnEnvironment()
     }
 
+    private fun observeDemoMode() {
+        viewModelScope.launch {
+            combine(
+                demoModeManager.isDemoMode,
+                demoModeManager.persona,
+                demoModeManager.dataRevision
+            ) { isDemo, _, _ -> isDemo }.collect { isDemo ->
+                checkAdminStatus()
+                if (isDemo) {
+                    loadBackendInfo()
+                } else {
+                    _settingState.value = _settingState.value.copy(
+                        branding = brandingRepository.branding.value,
+                        brandingInfo = brandingRepository.branding.value?.toBrandingInfo(),
+                        backendVersion = null
+                    )
+                    loadBackendInfo()
+                }
+            }
+        }
+    }
+
     private fun observeBranding() {
         viewModelScope.launch {
             brandingRepository.branding.collect { branding ->
-                if (branding != null) {
-                    _settingState.value = _settingState.value.copy(
-                        branding = branding,
-                        brandingInfo = branding.toBrandingInfo()
-                    )
-                }
+                _settingState.value = _settingState.value.copy(
+                    branding = branding,
+                    brandingInfo = branding?.toBrandingInfo()
+                )
             }
         }
     }
@@ -196,6 +230,20 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun resetDemoData() {
+        viewModelScope.launch {
+            if (!demoModeManager.isDemoMode.value) return@launch
+            demoBackendStore.reset()
+            try {
+                brandingRepository.refreshBranding()
+            } catch (e: Exception) {
+                android.util.Log.w("SettingsViewModel", "Failed to refresh demo branding after reset", e)
+            }
+            demoModeManager.notifyDataReset()
+            userMessage.emit(context.getString(R.string.demo_data_reset_message))
+        }
+    }
+
     private fun loadInitialLanguage() {
         val currentLanguage = appLocaleManager.getLanguageCode()
         _settingState.value = _settingState.value.copy(
@@ -218,9 +266,11 @@ class SettingsViewModel @Inject constructor(
                     backendVersion = config.build?.version,
                     brandingInfo = brandingRepository.branding.value?.toBrandingInfo() ?: config.branding
                 )
-                // Sync with local settings if we got a valid status
-                config.telemetry?.let {
-                    settingsRepository.saveTelemetryEnabled(it.enabled)
+                // Sync with local settings if we got a valid status (never overwrite persisted preference in Demo Mode)
+                if (!demoModeManager.isDemoMode.value) {
+                    config.telemetry?.let {
+                        settingsRepository.saveTelemetryEnabled(it.enabled)
+                    }
                 }
             } catch (e: Exception) {
                 android.util.Log.e("SettingsViewModel", "Failed to fetch backend info", e)
@@ -343,6 +393,7 @@ class SettingsViewModel @Inject constructor(
      * @param backendUrl The new backend URL to save.
      */
     fun saveAndValidateBackendUrl(url: String) {
+        if (demoModeManager.isDemoMode.value) return
         viewModelScope.launch {
             _validationState.value = ValidationState.LOADING
             // Attempt to validate the new URL
@@ -402,6 +453,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun saveTelemetryEnabled(enabled: Boolean) {
+        if (demoModeManager.isDemoMode.value) return
         viewModelScope.launch {
             settingsRepository.saveTelemetryEnabled(enabled)
         }
@@ -414,6 +466,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun saveVpnConfig(config: VpnConfig) {
+        if (demoModeManager.isDemoMode.value) return
         viewModelScope.launch {
             settingsRepository.saveVpnConfig(config)
             connectivityMonitor.onVpnConfigSaved(config)
@@ -422,6 +475,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun testVpnConnect(config: VpnConfig) {
+        if (demoModeManager.isDemoMode.value) return
         viewModelScope.launch {
             connectivityMonitor.withVpnOperationGuard {
                 settingsRepository.saveVpnConfig(config)
@@ -431,6 +485,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun testVpnDisconnect(config: VpnConfig) {
+        if (demoModeManager.isDemoMode.value) return
         viewModelScope.launch {
             connectivityMonitor.withVpnOperationGuard {
                 settingsRepository.saveVpnConfig(config)
@@ -449,6 +504,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun openVpnAppAndConnect(provider: VpnProvider, config: VpnConfig) {
+        if (demoModeManager.isDemoMode.value) return
         viewModelScope.launch {
             connectivityMonitor.withVpnOperationGuard {
                 settingsRepository.saveVpnConfig(config)

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -19,8 +20,12 @@ import org.friesoft.porturl.client.model.User
 import org.friesoft.porturl.data.auth.AuthStateManager
 import org.friesoft.porturl.data.auth.AuthService
 import org.friesoft.porturl.data.auth.SessionExpiredNotifier
+import org.friesoft.porturl.data.demo.DemoBackendStore
+import org.friesoft.porturl.data.demo.DemoModeManager
+import org.friesoft.porturl.data.demo.DemoPersona
 import org.friesoft.porturl.data.network.BackendConnectivityMonitor
 import org.friesoft.porturl.data.network.ReachabilityState
+import org.friesoft.porturl.data.repository.BrandingRepository
 import org.friesoft.porturl.data.repository.ConfigRepository
 import org.friesoft.porturl.data.repository.SettingsRepository
 import org.friesoft.porturl.data.repository.UserRepository
@@ -39,11 +44,29 @@ class AuthViewModel @Inject constructor(
     private val configRepository: ConfigRepository,
     private val userRepository: UserRepository,
     private val imageRepository: ImageRepository,
-    private val connectivityMonitor: BackendConnectivityMonitor
+    private val brandingRepository: BrandingRepository,
+    private val connectivityMonitor: BackendConnectivityMonitor,
+    private val demoModeManager: DemoModeManager,
+    private val demoBackendStore: DemoBackendStore
 ) : ViewModel() {
 
     private val _authState = MutableStateFlow(AuthState())
     val authState: StateFlow<AuthState> = _authState
+
+    val isDemoMode: StateFlow<Boolean> = demoModeManager.isDemoMode
+    val demoPersona: StateFlow<DemoPersona> = demoModeManager.persona
+    val demoDataRevision: StateFlow<Long> = demoModeManager.dataRevision
+
+    val isAuthenticated: StateFlow<Boolean> = combine(
+        _authState,
+        demoModeManager.isDemoMode
+    ) { state, demo ->
+        state.isAuthorized || demo
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = authStateManager.current.isAuthorized || demoModeManager.isDemoMode.value
+    )
 
     private val _currentUser = MutableStateFlow<User?>(null)
     val currentUser: StateFlow<User?> = _currentUser.asStateFlow()
@@ -77,11 +100,14 @@ class AuthViewModel @Inject constructor(
             initialValue = null
         )
 
+    private fun isCurrentlyAuthorized(): Boolean =
+        _authState.value.isAuthorized || demoModeManager.isDemoMode.value
+
     init {
         viewModelScope.launch {
             val currentAuthState = authStateManager.current
             _authState.value = currentAuthState
-            if (currentAuthState.isAuthorized) {
+            if (isCurrentlyAuthorized()) {
                 // Fetch user first to ensure they exist on the backend
                 fetchCurrentUser()
                 // Then check roles
@@ -90,9 +116,34 @@ class AuthViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
+            combine(
+                demoModeManager.isDemoMode,
+                demoModeManager.persona,
+                demoModeManager.dataRevision
+            ) { isDemo, _, _ -> isDemo }.collect { isDemo ->
+                if (isDemo) {
+                    _loginError.value = null
+                    fetchCurrentUser()
+                    checkIsAdminInternal()
+                    try {
+                        brandingRepository.refreshBranding()
+                    } catch (e: Exception) {
+                        Log.w("AuthViewModel", "Failed to refresh demo branding", e)
+                    }
+                } else if (!_authState.value.isAuthorized) {
+                    _currentUser.value = null
+                    _isAdmin.value = false
+                    _userRoles.value = emptyList()
+                }
+            }
+        }
+
+        viewModelScope.launch {
             settingsRepository.backendUrl.collect { url ->
-                _loginError.value = null
-                _isBackendUrlValid.value = configRepository.validateBackendUrl(url)
+                if (!demoModeManager.isDemoMode.value) {
+                    _loginError.value = null
+                    _isBackendUrlValid.value = configRepository.validateBackendUrl(url)
+                }
             }
         }
 
@@ -115,6 +166,7 @@ class AuthViewModel @Inject constructor(
 
         viewModelScope.launch {
             sessionNotifier.sessionExpiredEvents.collect {
+                if (demoModeManager.isDemoMode.value) return@collect
                 _authState.value = AuthState()
                 _currentUser.value = null
                 _isAdmin.value = false
@@ -132,6 +184,44 @@ class AuthViewModel @Inject constructor(
         }
     }
 
+    fun enterDemoMode() {
+        viewModelScope.launch {
+            clearLoginError()
+            demoBackendStore.reset()
+            demoModeManager.enterDemoMode(DemoPersona.ADMIN)
+        }
+    }
+
+    fun switchDemoPersona(persona: DemoPersona) {
+        demoModeManager.switchPersona(persona)
+    }
+
+    fun resetDemoData() {
+        viewModelScope.launch {
+            if (!demoModeManager.isDemoMode.value) return@launch
+            demoBackendStore.reset()
+            try {
+                brandingRepository.refreshBranding()
+            } catch (e: Exception) {
+                Log.w("AuthViewModel", "Failed to refresh demo branding after reset", e)
+            }
+            demoModeManager.notifyDataReset()
+        }
+    }
+
+    fun exitDemoMode() {
+        viewModelScope.launch {
+            if (!demoModeManager.isDemoMode.value) return@launch
+            demoModeManager.exitDemoMode()
+            demoBackendStore.reset()
+            brandingRepository.clearBranding()
+            _isAdmin.value = false
+            _userRoles.value = emptyList()
+            _currentUser.value = null
+            checkBackendUrlValid()
+        }
+    }
+
     fun refreshCurrentUser() {
         viewModelScope.launch {
             fetchCurrentUser()
@@ -139,7 +229,7 @@ class AuthViewModel @Inject constructor(
     }
 
     private suspend fun fetchCurrentUser() {
-        if (_authState.value.isAuthorized) {
+        if (isCurrentlyAuthorized()) {
             try {
                 val user = userRepository.getCurrentUser()
                 Log.d("AuthViewModel", "Fetched user: ${user.email}, imageUrl: ${user.imageUrl}")
@@ -177,6 +267,10 @@ class AuthViewModel @Inject constructor(
 
     fun checkBackendUrlValid() {
         viewModelScope.launch {
+            if (demoModeManager.isDemoMode.value) {
+                _isBackendUrlValid.value = true
+                return@launch
+            }
             val url = settingsRepository.backendUrl.first()
             _isBackendUrlValid.value = configRepository.validateBackendUrl(url)
         }
@@ -184,9 +278,10 @@ class AuthViewModel @Inject constructor(
 
     fun onLocalNetworkPermissionGranted() {
         viewModelScope.launch {
+            if (demoModeManager.isDemoMode.value) return@launch
             val url = settingsRepository.backendUrl.first()
             _isBackendUrlValid.value = configRepository.validateBackendUrl(url)
-            if (_authState.value.isAuthorized) {
+            if (isCurrentlyAuthorized()) {
                 fetchCurrentUser()
                 checkIsAdminInternal()
             }
@@ -197,7 +292,7 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             _isBackendUrlValid.value = true
             _loginError.value = null
-            if (_authState.value.isAuthorized && _currentUser.value == null) {
+            if (isCurrentlyAuthorized() && _currentUser.value == null) {
                 fetchCurrentUser()
                 checkIsAdminInternal()
             }
@@ -211,7 +306,7 @@ class AuthViewModel @Inject constructor(
     }
 
     private suspend fun checkIsAdminInternal() {
-        if (_authState.value.isAuthorized) {
+        if (isCurrentlyAuthorized()) {
             try {
                 val roles = userRepository.getCurrentUserRoles()
                 _userRoles.value = roles
@@ -251,6 +346,10 @@ class AuthViewModel @Inject constructor(
     }
 
     fun logout(launcher: ActivityResultLauncher<Intent>) {
+        if (demoModeManager.isDemoMode.value) {
+            exitDemoMode()
+            return
+        }
         viewModelScope.launch {
             val currentState = authStateManager.current
             if (currentState.isAuthorized && currentState.idToken != null) {
