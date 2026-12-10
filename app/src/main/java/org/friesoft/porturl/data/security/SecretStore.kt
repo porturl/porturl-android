@@ -131,6 +131,7 @@ class SecretStore @Inject constructor(
                     || current is UnrecoverableKeyException
                     || current is InvalidKeyException
                     || current is InvalidProtocolBufferException
+                    || current is java.io.CharConversionException
                 ) {
                     return true
                 }

@@ -4,6 +4,7 @@ import com.google.crypto.tink.shaded.protobuf.InvalidProtocolBufferException
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.CharConversionException
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.InvalidKeyException
@@ -22,6 +23,8 @@ class SecretStoreRecoveryTest {
         assertTrue(SecretStore.isUnrecoverableKeysetError(UnrecoverableKeyException("unrecoverable")))
         assertTrue(SecretStore.isUnrecoverableKeysetError(InvalidKeyException("invalid key")))
         assertTrue(SecretStore.isUnrecoverableKeysetError(InvalidProtocolBufferException("corrupt proto")))
+        // Malformed hex in porturl_secret_keyset (e.g. "zz") throws CharConversionException without a cause in Tink 1.24.0
+        assertTrue(SecretStore.isUnrecoverableKeysetError(CharConversionException("can't read keyset; the pref value porturl_secret_keyset is not a valid hex string")))
 
         // Wrapped cause chain (e.g. GeneralSecurityException wrapping AEADBadTagException)
         val wrapped = GeneralSecurityException("decryption failed", AEADBadTagException("bad tag"))

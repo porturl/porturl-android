@@ -20,7 +20,9 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import net.openid.appauth.AuthState
+import org.friesoft.porturl.data.security.SecretStore
 import java.lang.ref.WeakReference
+import java.net.URI
 import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -50,7 +52,29 @@ data class RestoredSession(
     }
 
     companion object {
-        fun normalizeBackendUrl(url: String): String = url.trim().trimEnd('/').lowercase()
+        /**
+         * Normalizes scheme and host (case-insensitive) and strips trailing slashes while
+         * preserving path case (e.g., `/TeamA` vs `/teama`) to match [DynamicBaseUrlInterceptor].
+         */
+        fun normalizeBackendUrl(url: String): String {
+            val trimmed = url.trim().trimEnd('/')
+            if (trimmed.isEmpty()) return ""
+            return try {
+                val uri = URI(trimmed)
+                val scheme = uri.scheme?.lowercase()
+                val host = uri.host?.lowercase()
+                if (scheme != null && host != null) {
+                    val isDefaultPort = (scheme == "https" && uri.port == 443) || (scheme == "http" && uri.port == 80)
+                    val portPart = if (uri.port != -1 && !isDefaultPort) ":${uri.port}" else ""
+                    val pathPart = (uri.rawPath ?: "").trimEnd('/')
+                    "$scheme://$host$portPart$pathPart"
+                } else {
+                    trimmed
+                }
+            } catch (_: Exception) {
+                trimmed
+            }
+        }
     }
 }
 
@@ -69,16 +93,28 @@ class AuthStateManager private constructor(private val context: Context) {
     }
 
     private fun initializeAead(): Aead? {
-        return try {
+        try {
             AeadConfig.register()
-            buildAead()
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to initialize Tink AEAD for AuthStateManager; resetting stale keyset", e)
+            return buildAead()
+        } catch (firstError: Exception) {
+            Log.w(TAG, "Initial Tink AEAD setup failed for AuthStateManager; retrying once before recovery", firstError)
+            val secondError = try {
+                return buildAead()
+            } catch (retryError: Exception) {
+                retryError
+            }
+            if (!SecretStore.isUnrecoverableKeysetError(firstError)
+                && !SecretStore.isUnrecoverableKeysetError(secondError)
+            ) {
+                Log.e(TAG, "Transient Tink/Keystore error in AuthStateManager; preserving existing keyset", secondError)
+                return null
+            }
+            Log.w(TAG, "Unrecoverable Tink keyset in AuthStateManager; resetting stale keyset", secondError)
             resetCorruptedKeysetAndData()
-            try {
+            return try {
                 buildAead()
-            } catch (retryEx: Exception) {
-                Log.e(TAG, "Failed to initialize Tink AEAD for AuthStateManager after reset", retryEx)
+            } catch (postResetError: Exception) {
+                Log.e(TAG, "Failed to initialize Tink AEAD for AuthStateManager after reset", postResetError)
                 null
             }
         }
@@ -190,6 +226,27 @@ class AuthStateManager private constructor(private val context: Context) {
         true
     }
 
+    /**
+     * Atomically commits an initial restored sign-in session only if no competing login, logout,
+     * or backend switch occurred since [expectedGeneration] was captured.
+     */
+    @AnyThread
+    fun commitRestoredSessionIfGenerationMatches(expectedGeneration: Long, session: RestoredSession): Boolean =
+        synchronized(stateLock) {
+            if (sessionGeneration.get() != expectedGeneration || current.isAuthorized) {
+                Log.d(TAG, "Discarding stale restore sign-in due to competing auth or backend change")
+                return false
+            }
+            if (!writeRestoredSession(session)) {
+                return false
+            }
+            sessionGeneration.incrementAndGet()
+            currentRestoredSessionRef.set(session)
+            restoredSessionLoaded = true
+            currentAuthState.set(AuthState())
+            true
+        }
+
     @AnyThread
     fun saveRestoredSessionIfGenerationMatches(expectedGeneration: Long, session: RestoredSession): Boolean =
         synchronized(stateLock) {
@@ -229,6 +286,25 @@ class AuthStateManager private constructor(private val context: Context) {
         true
     }
 
+    /**
+     * Invalidates any in-flight restoration tied to the previous backend (even when no session is
+     * currently stored) and clears any active restored session bound to a different backend URL.
+     *
+     * @return true if an active restored session was cleared.
+     */
+    @AnyThread
+    fun onBackendUrlChanged(newBackendUrl: String): Boolean = synchronized(stateLock) {
+        sessionGeneration.incrementAndGet()
+        val session = currentRestoredSession ?: return false
+        if (session.matchesBackendUrl(newBackendUrl)) {
+            return false
+        }
+        clearPersistedRestoredSessionOnly()
+        currentRestoredSessionRef.set(null)
+        restoredSessionLoaded = true
+        true
+    }
+
     @AnyThread
     fun clearRestoredSessionIfDifferentBackend(newBackendUrl: String): Boolean = synchronized(stateLock) {
         val session = currentRestoredSession ?: return false
@@ -236,6 +312,13 @@ class AuthStateManager private constructor(private val context: Context) {
             return false
         }
         sessionGeneration.incrementAndGet()
+        clearPersistedRestoredSessionOnly()
+        currentRestoredSessionRef.set(null)
+        restoredSessionLoaded = true
+        true
+    }
+
+    private fun clearPersistedRestoredSessionOnly() {
         runCatching {
             runBlocking {
                 context.dataStore.edit {
@@ -245,9 +328,6 @@ class AuthStateManager private constructor(private val context: Context) {
         }.onFailure { e ->
             Log.w(TAG, "Failed to clear restored session for previous backend", e)
         }
-        currentRestoredSessionRef.set(null)
-        restoredSessionLoaded = true
-        true
     }
 
     private fun clearPersistedAuthEntries() {

@@ -33,9 +33,18 @@ class RestoredSessionRefresher @Inject constructor(
     /**
      * Ensures the current [RestoredSession] has a non-expired access token bound to the currently
      * configured backend URL. Synchronized so concurrent API requests share a single rotation.
+     *
+     * When [expectedGeneration] is provided (e.g. during a 401 retry), returns
+     * [RefreshResult.StaleSession] if the active session generation has already changed.
      */
-    fun ensureFreshAccessToken(forceRefresh: Boolean = false): RefreshResult {
+    fun ensureFreshAccessToken(
+        forceRefresh: Boolean = false,
+        expectedGeneration: Long? = null
+    ): RefreshResult {
         val initialGeneration = authStateManager.currentSessionGeneration
+        if (expectedGeneration != null && initialGeneration != expectedGeneration) {
+            return RefreshResult.StaleSession
+        }
         val current = authStateManager.currentRestoredSession
             ?: return RefreshResult.SessionExpired(initialGeneration)
         val currentBackendUrl = resolveCurrentBackendUrl()
@@ -48,7 +57,7 @@ class RestoredSessionRefresher @Inject constructor(
         }
 
         synchronized(refreshLock) {
-            return refreshLocked(current, currentBackendUrl, initialGeneration, forceRefresh)
+            return refreshLocked(current, currentBackendUrl, initialGeneration, forceRefresh, expectedGeneration)
         }
     }
 
@@ -56,10 +65,11 @@ class RestoredSessionRefresher @Inject constructor(
         initialSession: RestoredSession,
         currentBackendUrl: String,
         initialGeneration: Long,
-        forceRefresh: Boolean
+        forceRefresh: Boolean,
+        expectedGeneration: Long?
     ): RefreshResult {
         val startGeneration = authStateManager.currentSessionGeneration
-        if (startGeneration != initialGeneration) {
+        if (startGeneration != initialGeneration || (expectedGeneration != null && startGeneration != expectedGeneration)) {
             return RefreshResult.StaleSession
         }
         val latest = authStateManager.currentRestoredSession

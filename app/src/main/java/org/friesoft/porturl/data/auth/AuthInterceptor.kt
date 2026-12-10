@@ -143,19 +143,24 @@ class AuthInterceptor @Inject constructor(
 
         if (response.code == 401) {
             response.close()
-            when (val retry = restoredSessionRefresher.ensureFreshAccessToken(forceRefresh = true)) {
+            when (
+                val retry = restoredSessionRefresher.ensureFreshAccessToken(
+                    forceRefresh = true,
+                    expectedGeneration = initialSuccess.generation
+                )
+            ) {
                 is RestoredSessionRefresher.RefreshResult.Success -> {
                     val retriedRequest = originalRequest.newBuilder()
                         .header("Authorization", "Bearer ${retry.session.accessToken}")
                         .build()
                     val retriedResponse = chain.proceed(retriedRequest)
                     if (retriedResponse.code == 401) {
-                        expireSessionIfGenerationMatches(retry.generation)
+                        expireSessionIfGenerationMatches(initialSuccess.generation)
                     }
                     return retriedResponse
                 }
                 is RestoredSessionRefresher.RefreshResult.SessionExpired -> {
-                    expireSessionIfGenerationMatches(retry.generation)
+                    expireSessionIfGenerationMatches(initialSuccess.generation)
                     return chain.proceed(originalRequest)
                 }
                 is RestoredSessionRefresher.RefreshResult.StaleSession -> {
