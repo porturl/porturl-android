@@ -139,8 +139,8 @@ class BackendConnectivityMonitor @Inject constructor(
                         return@collect
                     }
                     lastAutoVpnAttemptMs = null
-                    if (isAppInForeground.get() && !isVpnOperationActive()) {
-                        checkNow(allowAutoVpn = true, resetCooldown = true)
+                    if (isAppInForeground.get()) {
+                        scheduleGuardedCheck(allowAutoVpn = true, resetCooldown = true)
                     }
                 }
         }
@@ -165,7 +165,7 @@ class BackendConnectivityMonitor @Inject constructor(
                             _status.value.state == ReachabilityState.UNREACHABLE &&
                             !_status.value.isVpnActive
                         ) {
-                            checkNow(allowAutoVpn = true, resetCooldown = true)
+                            scheduleGuardedCheck(allowAutoVpn = true, resetCooldown = true)
                         }
                         return@collect
                     }
@@ -178,7 +178,7 @@ class BackendConnectivityMonitor @Inject constructor(
                         _status.value.state != ReachabilityState.REACHABLE &&
                         !_status.value.isVpnActive
                     ) {
-                        checkNow(allowAutoVpn = true, resetCooldown = true)
+                        scheduleGuardedCheck(allowAutoVpn = true, resetCooldown = true)
                     }
                 }
         }
@@ -207,8 +207,8 @@ class BackendConnectivityMonitor @Inject constructor(
                         lastAutoVpnAttemptMs = null
                         evictConnectionPools()
                     }
-                    if ((previousHandle != null || wasOffline) && isAppInForeground.get() && !isVpnOperationActive()) {
-                        scheduleDebouncedCheck(delayMs = 450L, allowAutoVpn = true)
+                    if ((previousHandle != null || wasOffline) && isAppInForeground.get()) {
+                        scheduleGuardedCheck(delayMs = 450L, allowAutoVpn = true)
                     }
                 }
 
@@ -231,8 +231,8 @@ class BackendConnectivityMonitor @Inject constructor(
                     if (previousTransport != transport && previousTransport != NetworkTransport.NONE) {
                         lastAutoVpnAttemptMs = null
                         evictConnectionPools()
-                        if (isAppInForeground.get() && !isVpnOperationActive()) {
-                            scheduleDebouncedCheck(delayMs = 500L, allowAutoVpn = true)
+                        if (isAppInForeground.get()) {
+                            scheduleGuardedCheck(delayMs = 500L, allowAutoVpn = true)
                         }
                     }
                 }
@@ -241,10 +241,10 @@ class BackendConnectivityMonitor @Inject constructor(
                     refreshNetworkSnapshot()
                     lastAutoVpnAttemptMs = null
                     evictConnectionPools()
-                    if (isAppInForeground.get() && !isVpnOperationActive()) {
+                    if (isAppInForeground.get()) {
                         // If another transport (e.g. mobile data) is still active after losing Wi-Fi,
                         // allow auto-VPN; if completely offline, shouldAutoActivateVpn skips VPN.
-                        scheduleDebouncedCheck(delayMs = 450L, allowAutoVpn = true)
+                        scheduleGuardedCheck(delayMs = 450L, allowAutoVpn = true)
                     }
                 }
             })
@@ -266,8 +266,8 @@ class BackendConnectivityMonitor @Inject constructor(
                     _status.update { it.copy(isVpnActive = true) }
                     evictConnectionPools()
                     vpnActivatedSignal.getAndSet(null)?.complete(Unit)
-                    if (wasEmpty && isAppInForeground.get() && !isVpnOperationActive()) {
-                        scheduleDebouncedCheck(delayMs = VPN_SETTLE_DELAY_MS, allowAutoVpn = false)
+                    if (wasEmpty && isAppInForeground.get()) {
+                        scheduleGuardedCheck(delayMs = VPN_SETTLE_DELAY_MS, allowAutoVpn = false)
                     }
                 }
 
@@ -276,9 +276,9 @@ class BackendConnectivityMonitor @Inject constructor(
                     val stillActive = activeVpnNetworks.isNotEmpty() || isDefaultNetworkVpn()
                     _status.update { it.copy(isVpnActive = stillActive) }
                     evictConnectionPools()
-                    if (isAppInForeground.get() && !isVpnOperationActive()) {
+                    if (isAppInForeground.get()) {
                         // Do not auto-reactivate VPN if user manually turned it off
-                        scheduleDebouncedCheck(delayMs = 500L, allowAutoVpn = false)
+                        scheduleGuardedCheck(delayMs = 500L, allowAutoVpn = false)
                     }
                 }
             })
@@ -302,9 +302,7 @@ class BackendConnectivityMonitor @Inject constructor(
             ) {
                 lastAutoVpnAttemptMs = null
             }
-            if (!isVpnOperationActive()) {
-                checkNow(allowAutoVpn = true, resetCooldown = false)
-            }
+            scheduleGuardedCheck(allowAutoVpn = true, resetCooldown = false)
         }
     }
 
@@ -336,10 +334,9 @@ class BackendConnectivityMonitor @Inject constructor(
                 config.autoConnect &&
                 config.isConfigured &&
                 _status.value.state != ReachabilityState.REACHABLE &&
-                !isVpnOperationActive() &&
                 !_status.value.isVpnActive
             ) {
-                checkNow(allowAutoVpn = true, resetCooldown = true)
+                scheduleGuardedCheck(allowAutoVpn = true, resetCooldown = true)
             }
         }
     }
@@ -354,10 +351,9 @@ class BackendConnectivityMonitor @Inject constructor(
             normalized.isConfigured &&
             isAppInForeground.get() &&
             _status.value.state != ReachabilityState.REACHABLE &&
-            !isVpnOperationActive() &&
             !_status.value.isVpnActive
         ) {
-            checkNow(allowAutoVpn = true, resetCooldown = true)
+            scheduleGuardedCheck(allowAutoVpn = true, resetCooldown = true)
         }
     }
 
@@ -399,8 +395,9 @@ class BackendConnectivityMonitor @Inject constructor(
     }
 
     fun activateVpnManually(overrideConfig: VpnConfig? = null) {
+        val snapshotConfig = (overrideConfig ?: currentVpnConfig.get())?.normalized()
         launchVpnOperation {
-            val config = (overrideConfig ?: awaitVpnConfig()).normalized()
+            val config = snapshotConfig ?: awaitVpnConfig().normalized()
             activateVpnAndAwaitProbe(config, isAutomatic = false)
         }
     }
@@ -411,13 +408,17 @@ class BackendConnectivityMonitor @Inject constructor(
      * activation broadcast and waits for backend connectivity to recover.
      */
     fun openVpnAppAndConnect(provider: VpnProvider, overrideConfig: VpnConfig? = null): Boolean {
+        val snapshotConfig = (overrideConfig ?: currentVpnConfig.get())?.normalized()
+        if (snapshotConfig != null && (snapshotConfig.provider != provider || !snapshotConfig.isConfigured)) {
+            return false
+        }
         markOpeningVpnApp()
         val wasVpnActiveBeforeLaunch = isVpnCurrentlyActive()
         val launched = vpnController.openVpnApp(provider)
         if (!launched) return false
 
         launchVpnOperation {
-            val config = (overrideConfig ?: awaitVpnConfig()).normalized()
+            val config = snapshotConfig ?: awaitVpnConfig().normalized()
             if (config.provider != provider || !config.isConfigured) {
                 return@launchVpnOperation
             }
@@ -450,8 +451,9 @@ class BackendConnectivityMonitor @Inject constructor(
     }
 
     fun deactivateVpnManually(overrideConfig: VpnConfig? = null) {
+        val snapshotConfig = (overrideConfig ?: currentVpnConfig.get())?.normalized()
         launchVpnOperation {
-            val config = (overrideConfig ?: awaitVpnConfig()).normalized()
+            val config = snapshotConfig ?: awaitVpnConfig().normalized()
             when (val result = vpnController.deactivateTunnel(config)) {
                 VpnActionResult.Sent -> {
                     _status.update {
@@ -476,6 +478,28 @@ class BackendConnectivityMonitor @Inject constructor(
                 is VpnActionResult.Failed -> {
                     _status.update { it.copy(vpnMessage = VpnStatusMessage.Failed(result.message)) }
                 }
+            }
+        }
+    }
+
+    private fun scheduleGuardedCheck(
+        delayMs: Long = 0L,
+        allowAutoVpn: Boolean = true,
+        resetCooldown: Boolean = false
+    ) {
+        synchronized(probeLock) {
+            if (isVpnOperationActive()) {
+                return
+            }
+            if (resetCooldown) {
+                lastAutoVpnAttemptMs = null
+            }
+            probeJob?.cancel()
+            probeJob = scope.launch {
+                if (delayMs > 0L) {
+                    delay(delayMs)
+                }
+                runProbe(allowAutoVpn = allowAutoVpn)
             }
         }
     }
