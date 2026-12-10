@@ -96,6 +96,7 @@ class IsolatedAuthManager @Inject constructor(
      * Pre-warms the browser with the bridge URL if the target is known.
      */
     fun preWarm(targetUrl: String) {
+        if (demoModeManager.isDemoMode.value) return
         session?.let {
             // We can't know the ticket yet, but we can warm up the backend domain
             it.mayLaunchUrl(targetUrl.toUri(), null, null)

@@ -67,7 +67,7 @@ class DemoBackendStore @Inject constructor(
         val icon: String?,
         val clientId: String?,
         val realm: String?,
-        val availableRoles: MutableList<String>
+        val availableRoles: List<String>
     )
 
     private data class StoredUser(
@@ -100,14 +100,14 @@ class DemoBackendStore @Inject constructor(
     private var adminUserId: Long = 1L
     private var standardUserId: Long = 2L
 
-    private val mockRealms = listOf("demo-homelab", "master")
+    private val mockRealms = listOf(DEMO_REALM, "master")
     private val mockRealmClients = mapOf(
-        "demo-homelab" to listOf(
+        DEMO_REALM to listOf(
             KeycloakClientDto(id = "kc-1", clientId = "grafana", name = "Grafana"),
             KeycloakClientDto(id = "kc-2", clientId = "nextcloud", name = "Nextcloud"),
             KeycloakClientDto(id = "kc-3", clientId = "immich", name = "Immich"),
             KeycloakClientDto(id = "kc-4", clientId = "gitea", name = "Gitea"),
-            KeycloakClientDto(id = "kc-5", clientId = "uptime-kuma", name = "Uptime Kuma"),
+            KeycloakClientDto(id = "kc-5", clientId = "uptime-kuma", name = APP_UPTIME_KUMA),
             KeycloakClientDto(id = "kc-6", clientId = "bookstack", name = "BookStack"),
             KeycloakClientDto(id = "kc-7", clientId = "portainer", name = "Portainer")
         ),
@@ -120,18 +120,18 @@ class DemoBackendStore @Inject constructor(
     private val iconCatalog = listOf(
         IconCatalogEntry("grafana", "Grafana", imageUrl("grafana.svg"), "svg", "Monitoring"),
         IconCatalogEntry("prometheus", "Prometheus", imageUrl("prometheus.svg"), "svg", "Monitoring"),
-        IconCatalogEntry("uptime", "Uptime Kuma", imageUrl("uptime.svg"), "svg", "Monitoring"),
+        IconCatalogEntry("uptime", APP_UPTIME_KUMA, imageUrl("uptime.svg"), "svg", "Monitoring"),
         IconCatalogEntry("nextcloud", "Nextcloud", imageUrl("nextcloud.svg"), "svg", "Cloud"),
         IconCatalogEntry("immich", "Immich", imageUrl("immich.svg"), "svg", "Media"),
-        IconCatalogEntry("paperless", "Paperless-ngx", imageUrl("paperless.svg"), "svg", "Productivity"),
+        IconCatalogEntry("paperless", APP_PAPERLESS, imageUrl("paperless.svg"), "svg", "Productivity"),
         IconCatalogEntry("jellyfin", "Jellyfin", imageUrl("jellyfin.svg"), "svg", "Media"),
-        IconCatalogEntry("homeassistant", "Home Assistant", imageUrl("homeassistant.svg"), "svg", "Smart Home"),
+        IconCatalogEntry("homeassistant", APP_HOME_ASSISTANT, imageUrl("homeassistant.svg"), "svg", "Smart Home"),
         IconCatalogEntry("gitea", "Gitea", imageUrl("gitea.svg"), "svg", "Development"),
         IconCatalogEntry("vaultwarden", "Vaultwarden", imageUrl("vaultwarden.svg"), "svg", "Security"),
         IconCatalogEntry("bookstack", "BookStack", imageUrl("bookstack.svg"), "svg", "Documentation"),
         IconCatalogEntry("portainer", "Portainer", imageUrl("portainer.svg"), "svg", "Infrastructure"),
-        IconCatalogEntry("porturl-demo", "PortUrl", imageUrl("porturl-demo.svg"), "svg", "Dashboard"),
-        IconCatalogEntry("generic-web", "Web App", imageUrl("generic-web.svg"), "svg", "General")
+        IconCatalogEntry("porturl-demo", "PortUrl", imageUrl(DEMO_LOGO_FILE), "svg", "Dashboard"),
+        IconCatalogEntry(GENERIC_WEB_ICON, "Web App", imageUrl("$GENERIC_WEB_ICON.svg"), "svg", "General")
     )
 
     init {
@@ -162,10 +162,7 @@ class DemoBackendStore @Inject constructor(
             val cat = categories[catId] ?: return@mapIndexedNotNull null
             val catAppIds = layout?.categoryAppIds?.get(catId) ?: cat.appIds
             val hasVisibleApps = catAppIds.any { it in visibleAppIds }
-            if (!includeEmpty && !hasVisibleApps && !isAdminUser(currentUser)) {
-                return@mapIndexedNotNull null
-            }
-            if (!includeEmpty && !hasVisibleApps && isAdminUser(currentUser) && catAppIds.isEmpty()) {
+            if (!includeEmpty && !hasVisibleApps) {
                 return@mapIndexedNotNull null
             }
             cat.toDto(
@@ -177,7 +174,7 @@ class DemoBackendStore @Inject constructor(
     }
 
     suspend fun findCategoryById(id: Long): Response<Category> = mutex.withLock {
-        val cat = categories[id] ?: return@withLock errorResponse(404, "Category not found")
+        val cat = categories[id] ?: return@withLock errorResponse(404, ERR_CATEGORY_NOT_FOUND)
         val layout = userLayouts[activeUserLocked().id]
         Response.success(cat.toDto(sortModeOverride = layout?.categorySortModes?.get(id)))
     }
@@ -208,7 +205,7 @@ class DemoBackendStore @Inject constructor(
     }
 
     suspend fun updateCategory(id: Long, category: Category): Response<Category> = mutex.withLock {
-        val existing = categories[id] ?: return@withLock errorResponse(404, "Category not found")
+        val existing = categories[id] ?: return@withLock errorResponse(404, ERR_CATEGORY_NOT_FOUND)
         val updated = existing.copy(
             name = category.name?.trim()?.ifBlank { existing.name } ?: existing.name,
             description = category.description?.trim()?.ifBlank { null },
@@ -220,7 +217,7 @@ class DemoBackendStore @Inject constructor(
     }
 
     suspend fun deleteCategory(id: Long): Response<Unit> = mutex.withLock {
-        if (categories.remove(id) == null) return@withLock errorResponse(404, "Category not found")
+        if (categories.remove(id) == null) return@withLock errorResponse(404, ERR_CATEGORY_NOT_FOUND)
         userLayouts.values.forEach { layout ->
             layout.categoryOrder.remove(id)
             layout.categoryAppIds.remove(id)
@@ -244,7 +241,7 @@ class DemoBackendStore @Inject constructor(
     }
 
     suspend fun findApplicationsByCategory(categoryId: Long): Response<List<Application>> = mutex.withLock {
-        val cat = categories[categoryId] ?: return@withLock errorResponse(404, "Category not found")
+        val cat = categories[categoryId] ?: return@withLock errorResponse(404, ERR_CATEGORY_NOT_FOUND)
         val currentUser = activeUserLocked()
         val visibleIds = visibleApplicationIdsLocked(currentUser)
         val layout = userLayouts[currentUser.id]
@@ -266,7 +263,7 @@ class DemoBackendStore @Inject constructor(
 
     suspend fun reorderApplicationsInCategory(categoryId: Long, applicationIds: List<Long>): Response<Category> =
         mutex.withLock {
-            val cat = categories[categoryId] ?: return@withLock errorResponse(404, "Category not found")
+            val cat = categories[categoryId] ?: return@withLock errorResponse(404, ERR_CATEGORY_NOT_FOUND)
             val currentUser = activeUserLocked()
             val layout = getOrCreateLayoutLocked(currentUser.id)
             val existing = layout.categoryAppIds.getOrPut(categoryId) { cat.appIds.toMutableList() }
@@ -283,7 +280,7 @@ class DemoBackendStore @Inject constructor(
         categoryId: Long,
         request: UpdateCategorySortModeRequest
     ): Response<Category> = mutex.withLock {
-        val cat = categories[categoryId] ?: return@withLock errorResponse(404, "Category not found")
+        val cat = categories[categoryId] ?: return@withLock errorResponse(404, ERR_CATEGORY_NOT_FOUND)
         val currentUser = activeUserLocked()
         val layout = getOrCreateLayoutLocked(currentUser.id)
         val mapped = when (request.applicationSortMode) {
@@ -309,14 +306,14 @@ class DemoBackendStore @Inject constructor(
             .map { stored ->
                 ApplicationWithRolesDto(
                     application = stored.toDto(currentUser.id),
-                    availableRoles = stored.availableRoles.toList()
+                    availableRoles = stored.availableRoles
                 )
             }
         Response.success(dtos)
     }
 
     suspend fun findOneApplication(id: Long): Response<Application> = mutex.withLock {
-        val app = applications[id] ?: return@withLock errorResponse(404, "Application not found")
+        val app = applications[id] ?: return@withLock errorResponse(404, ERR_APPLICATION_NOT_FOUND)
         Response.success(app.toDto(activeUserLocked().id))
     }
 
@@ -325,8 +322,8 @@ class DemoBackendStore @Inject constructor(
         if (name.isEmpty()) return@withLock errorResponse(400, "Application name is required")
         val id = nextAppId++
         val clientId = request.clientId?.trim()?.ifBlank { null }
-        val roles = request.roles?.filter { it.isNotBlank() }?.toMutableList()
-            ?: if (clientId != null) mutableListOf("admin", "user") else mutableListOf()
+        val roles = request.roles?.filter { it.isNotBlank() }
+            ?: if (clientId != null) listOf("admin", "user") else emptyList()
         val stored = StoredApplication(
             id = id,
             name = name,
@@ -357,63 +354,77 @@ class DemoBackendStore @Inject constructor(
     }
 
     suspend fun updateApplication(id: Long, request: ApplicationUpdateRequest): Response<Application> = mutex.withLock {
-        val existing = applications[id] ?: return@withLock errorResponse(404, "Application not found")
+        val existing = applications[id] ?: return@withLock errorResponse(404, ERR_APPLICATION_NOT_FOUND)
+        val newName = request.name?.trim()?.ifBlank { existing.name } ?: existing.name
         val updated = existing.copy(
-            name = request.name?.trim()?.ifBlank { existing.name } ?: existing.name,
+            name = newName,
             url = request.url?.trim() ?: existing.url,
             icon = request.icon?.trim()?.ifBlank { null },
             clientId = request.clientId?.trim()?.ifBlank { null },
             realm = request.realm?.trim()?.ifBlank { null },
-            availableRoles = request.availableRoles?.filter { it.isNotBlank() }?.toMutableList()
-                ?: existing.availableRoles
+            availableRoles = request.availableRoles?.filter { it.isNotBlank() } ?: existing.availableRoles
         )
         applications[id] = updated
 
+        migrateAccessRoleOnRenameLocked(existing.name, newName)
         request.categories?.let { requestedCats ->
-            val targetIds = requestedCats.mapNotNull { it.id }.toSet()
-            categories.values.forEach { cat ->
-                if (cat.id in targetIds) {
-                    if (!cat.appIds.contains(id)) cat.appIds.add(id)
-                } else {
-                    cat.appIds.remove(id)
-                }
-            }
-            userLayouts.values.forEach { layout ->
-                categories.keys.forEach { catId ->
-                    val list = layout.categoryAppIds.getOrPut(catId) {
-                        categories[catId]?.appIds?.toMutableList() ?: mutableListOf()
-                    }
-                    if (catId in targetIds) {
-                        if (!list.contains(id)) list.add(id)
-                    } else {
-                        list.remove(id)
-                    }
-                }
-            }
+            syncApplicationCategoriesLocked(id, requestedCats.mapNotNull { it.id }.toSet())
         }
 
         Response.success(updated.toDto(activeUserLocked().id))
     }
 
+    private fun migrateAccessRoleOnRenameLocked(oldName: String, newName: String) {
+        val oldAccessRole = accessRoleName(oldName)
+        val newAccessRole = accessRoleName(newName)
+        if (oldAccessRole == newAccessRole) return
+        users.values.forEach { user ->
+            if (user.roles.remove(oldAccessRole)) {
+                user.roles.add(newAccessRole)
+            }
+        }
+    }
+
+    private fun syncApplicationCategoriesLocked(appId: Long, targetIds: Set<Long>) {
+        categories.values.forEach { cat ->
+            updateMembership(cat.appIds, appId, cat.id in targetIds)
+        }
+        userLayouts.values.forEach { layout ->
+            categories.forEach { (catId, cat) ->
+                val list = layout.categoryAppIds.getOrPut(catId) { cat.appIds.toMutableList() }
+                updateMembership(list, appId, catId in targetIds)
+            }
+        }
+    }
+
+    private fun updateMembership(list: MutableList<Long>, appId: Long, shouldContain: Boolean) {
+        if (shouldContain) {
+            if (!list.contains(appId)) list.add(appId)
+        } else {
+            list.remove(appId)
+        }
+    }
+
     suspend fun deleteApplication(id: Long): Response<Unit> = mutex.withLock {
-        if (applications.remove(id) == null) return@withLock errorResponse(404, "Application not found")
+        val removed = applications.remove(id) ?: return@withLock errorResponse(404, ERR_APPLICATION_NOT_FOUND)
         categories.values.forEach { it.appIds.remove(id) }
         userLayouts.values.forEach { layout ->
             layout.categoryAppIds.values.forEach { it.remove(id) }
         }
+        val removedAccessRole = accessRoleName(removed.name)
         users.values.forEach { user ->
-            user.roles.removeAll { it.startsWith("APP_${id}_") }
+            user.roles.removeAll { it.startsWith("APP_${id}_") || it == removedAccessRole }
         }
         Response.success(Unit)
     }
 
     suspend fun getApplicationRoles(id: Long): Response<List<String>> = mutex.withLock {
-        val app = applications[id] ?: return@withLock errorResponse(404, "Application not found")
-        Response.success(app.availableRoles.toList())
+        val app = applications[id] ?: return@withLock errorResponse(404, ERR_APPLICATION_NOT_FOUND)
+        Response.success(app.availableRoles)
     }
 
     suspend fun moveApplication(id: Long, request: MoveApplicationRequest): Response<Category> = mutex.withLock {
-        if (!applications.containsKey(id)) return@withLock errorResponse(404, "Application not found")
+        if (!applications.containsKey(id)) return@withLock errorResponse(404, ERR_APPLICATION_NOT_FOUND)
         val toCatId = request.toCategoryId ?: return@withLock errorResponse(400, "Target category is required")
         val targetCat = categories[toCatId] ?: return@withLock errorResponse(404, "Target category not found")
 
@@ -434,39 +445,29 @@ class DemoBackendStore @Inject constructor(
     }
 
     suspend fun setApplicationCategories(id: Long, categoryIds: List<Long>): Response<Unit> = mutex.withLock {
-        if (!applications.containsKey(id)) return@withLock errorResponse(404, "Application not found")
+        if (!applications.containsKey(id)) return@withLock errorResponse(404, ERR_APPLICATION_NOT_FOUND)
         val currentUser = activeUserLocked()
         val layout = getOrCreateLayoutLocked(currentUser.id)
         val targetSet = categoryIds.toSet()
 
         categories.forEach { (catId, cat) ->
             val list = layout.categoryAppIds.getOrPut(catId) { cat.appIds.toMutableList() }
-            if (catId in targetSet) {
-                if (!list.contains(id)) list.add(id)
-            } else {
-                list.remove(id)
-            }
+            updateMembership(list, id, catId in targetSet)
         }
         Response.success(Unit)
     }
 
     suspend fun assignRoleToUser(applicationId: Long, userId: Long, role: String): Response<Unit> = mutex.withLock {
-        val app = applications[applicationId] ?: return@withLock errorResponse(404, "Application not found")
-        val user = users[userId] ?: return@withLock errorResponse(404, "User not found")
-        val resolvedRole = resolveStoredRoleName(app, role)
-        if (resolvedRole != null) {
-            user.roles.add(resolvedRole)
-        }
+        val app = applications[applicationId] ?: return@withLock errorResponse(404, ERR_APPLICATION_NOT_FOUND)
+        val user = users[userId] ?: return@withLock errorResponse(404, ERR_USER_NOT_FOUND)
+        resolveStoredRoleName(app, role)?.let { user.roles.add(it) }
         Response.success(Unit)
     }
 
     suspend fun removeRoleFromUser(applicationId: Long, userId: Long, role: String): Response<Unit> = mutex.withLock {
-        val app = applications[applicationId] ?: return@withLock errorResponse(404, "Application not found")
-        val user = users[userId] ?: return@withLock errorResponse(404, "User not found")
-        val resolvedRole = resolveStoredRoleName(app, role)
-        if (resolvedRole != null) {
-            user.roles.remove(resolvedRole)
-        }
+        val app = applications[applicationId] ?: return@withLock errorResponse(404, ERR_APPLICATION_NOT_FOUND)
+        val user = users[userId] ?: return@withLock errorResponse(404, ERR_USER_NOT_FOUND)
+        resolveStoredRoleName(app, role)?.let { user.roles.remove(it) }
         Response.success(Unit)
     }
 
@@ -492,7 +493,7 @@ class DemoBackendStore @Inject constructor(
     }
 
     suspend fun getUserById(id: Long): Response<User> = mutex.withLock {
-        val user = users[id] ?: return@withLock errorResponse(404, "User not found")
+        val user = users[id] ?: return@withLock errorResponse(404, ERR_USER_NOT_FOUND)
         Response.success(user.toDto())
     }
 
@@ -522,7 +523,7 @@ class DemoBackendStore @Inject constructor(
     }
 
     suspend fun updateUser(id: Long, user: User): Response<User> = mutex.withLock {
-        val existing = users[id] ?: return@withLock errorResponse(404, "User not found")
+        val existing = users[id] ?: return@withLock errorResponse(404, ERR_USER_NOT_FOUND)
         val username = user.username.trim().ifEmpty { existing.username }
         if (users.values.any { it.id != id && it.username.equals(username, ignoreCase = true) }) {
             return@withLock errorResponse(409, "Username already exists")
@@ -545,9 +546,12 @@ class DemoBackendStore @Inject constructor(
     }
 
     suspend fun deleteUser(id: Long): Response<Unit> = mutex.withLock {
-        val user = users[id] ?: return@withLock errorResponse(404, "User not found")
+        val user = users[id] ?: return@withLock errorResponse(404, ERR_USER_NOT_FOUND)
         if (isAdminUser(user)) {
             return@withLock errorResponse(403, "Admin users cannot be deleted")
+        }
+        if (id == standardUserId) {
+            return@withLock errorResponse(403, "Demo standard persona user cannot be deleted")
         }
         users.remove(id)
         userLayouts.remove(id)
@@ -559,7 +563,7 @@ class DemoBackendStore @Inject constructor(
     }
 
     suspend fun getUserRoles(id: Long): Response<List<String>> = mutex.withLock {
-        val user = users[id] ?: return@withLock errorResponse(404, "User not found")
+        val user = users[id] ?: return@withLock errorResponse(404, ERR_USER_NOT_FOUND)
         Response.success(user.roles.sorted())
     }
 
@@ -618,7 +622,7 @@ class DemoBackendStore @Inject constructor(
                 name = app.name,
                 url = app.url,
                 categories = catNames,
-                roles = app.availableRoles.toList(),
+                roles = app.availableRoles,
                 icon = app.icon,
                 clientId = app.clientId,
                 realm = app.realm
@@ -652,77 +656,123 @@ class DemoBackendStore @Inject constructor(
         nextCategoryId = 1L
         nextAppId = 1L
 
-        val catNameToId = LinkedHashMap<String, Long>()
-        importedCats.forEachIndexed { idx, catExport ->
-            val name = catExport.name?.trim().orEmpty()
-            if (name.isNotEmpty()) {
-                val id = nextCategoryId++
-                catNameToId[name] = id
-                categories[id] = StoredCategory(
-                    id = id,
-                    name = name,
-                    description = catExport.description,
-                    sortOrder = catExport.sortOrder ?: idx,
-                    applicationSortMode = when (catExport.applicationSortMode) {
-                        CategoryExport.ApplicationSortMode.ALPHABETICAL -> Category.ApplicationSortMode.ALPHABETICAL
-                        else -> Category.ApplicationSortMode.CUSTOM
-                    },
-                    appIds = mutableListOf()
-                )
-            }
-        }
-
-        importedApps.forEach { appExport ->
-            val name = appExport.name?.trim().orEmpty()
-            if (name.isNotEmpty()) {
-                val id = nextAppId++
-                val stored = StoredApplication(
-                    id = id,
-                    name = name,
-                    url = appExport.url.orEmpty(),
-                    icon = appExport.icon,
-                    clientId = appExport.clientId,
-                    realm = appExport.realm,
-                    availableRoles = appExport.roles.orEmpty().toMutableList()
-                )
-                applications[id] = stored
-                appExport.categories.orEmpty().forEach { catName ->
-                    val catId = catNameToId[catName] ?: run {
-                        val createdId = nextCategoryId++
-                        catNameToId[catName] = createdId
-                        categories[createdId] = StoredCategory(
-                            id = createdId,
-                            name = catName,
-                            description = null,
-                            sortOrder = categories.size,
-                            applicationSortMode = Category.ApplicationSortMode.CUSTOM,
-                            appIds = mutableListOf()
-                        )
-                        createdId
-                    }
-                    categories[catId]?.appIds?.add(id)
-                }
-            }
-        }
-
-        data.branding?.let { importedBranding ->
-            val colorSource = importedBranding.colorSource?.let { raw ->
-                Branding.ColorSource.entries.firstOrNull { it.value.equals(raw, ignoreCase = true) }
-            }
-            branding = branding.copy(
-                name = importedBranding.name ?: branding.defaultName,
-                logo = importedBranding.logo,
-                logoUrl = importedBranding.logo?.let { imageUrl(it) },
-                customized = true,
-                colorSource = colorSource,
-                predefinedPalette = importedBranding.predefinedPalette,
-                customColor = importedBranding.customColor,
-                allowUserColorOverride = importedBranding.allowUserColorOverride ?: true
-            )
-        }
+        val catNameToId = importCategoriesLocked(importedCats)
+        val appNameToId = importApplicationsLocked(importedApps, catNameToId)
+        applyExportedCategoryAppOrderLocked(importedCats, catNameToId, appNameToId)
+        data.branding?.let { applyImportedBrandingLocked(it) }
 
         Response.success(204, Unit)
     }
+
+    private fun importCategoriesLocked(importedCats: List<CategoryExport>): MutableMap<String, Long> {
+        val catNameToId = LinkedHashMap<String, Long>()
+        importedCats.forEachIndexed { idx, catExport ->
+            val name = catExport.name?.trim().orEmpty()
+            if (name.isEmpty()) return@forEachIndexed
+            val id = allocateId(catExport.id, categories.keys, nextCategoryId)
+            nextCategoryId = maxOf(nextCategoryId, id + 1L)
+            catNameToId[name] = id
+            categories[id] = StoredCategory(
+                id = id,
+                name = name,
+                description = catExport.description,
+                sortOrder = catExport.sortOrder ?: idx,
+                applicationSortMode = when (catExport.applicationSortMode) {
+                    CategoryExport.ApplicationSortMode.ALPHABETICAL -> Category.ApplicationSortMode.ALPHABETICAL
+                    else -> Category.ApplicationSortMode.CUSTOM
+                },
+                appIds = mutableListOf()
+            )
+        }
+        return catNameToId
+    }
+
+    private fun importApplicationsLocked(
+        importedApps: List<ApplicationExport>,
+        catNameToId: MutableMap<String, Long>
+    ): Map<String, Long> {
+        val appNameToId = LinkedHashMap<String, Long>()
+        importedApps.forEach { appExport ->
+            val name = appExport.name?.trim().orEmpty()
+            if (name.isEmpty()) return@forEach
+            val id = allocateId(appExport.id, applications.keys, nextAppId)
+            nextAppId = maxOf(nextAppId, id + 1L)
+            appNameToId[name] = id
+            applications[id] = StoredApplication(
+                id = id,
+                name = name,
+                url = appExport.url.orEmpty(),
+                icon = appExport.icon,
+                clientId = appExport.clientId,
+                realm = appExport.realm,
+                availableRoles = appExport.roles.orEmpty()
+            )
+            appExport.categories.orEmpty().forEach { catName ->
+                val catId = catNameToId.getOrPut(catName) {
+                    val createdId = nextCategoryId++
+                    categories[createdId] = StoredCategory(
+                        id = createdId,
+                        name = catName,
+                        description = null,
+                        sortOrder = categories.size,
+                        applicationSortMode = Category.ApplicationSortMode.CUSTOM,
+                        appIds = mutableListOf()
+                    )
+                    createdId
+                }
+                categories[catId]?.appIds?.let { list ->
+                    if (!list.contains(id)) list.add(id)
+                }
+            }
+        }
+        return appNameToId
+    }
+
+    private fun applyExportedCategoryAppOrderLocked(
+        importedCats: List<CategoryExport>,
+        catNameToId: Map<String, Long>,
+        appNameToId: Map<String, Long>
+    ) {
+        importedCats.forEach { catExport ->
+            val catId = catExport.name?.trim()?.let { catNameToId[it] } ?: return@forEach
+            val cat = categories[catId] ?: return@forEach
+            val exportedOrderIds = catExport.applications.orEmpty()
+                .mapNotNull { appNameToId[it.trim()] }
+                .distinct()
+            if (exportedOrderIds.isEmpty()) return@forEach
+            val remaining = cat.appIds.filter { it !in exportedOrderIds }
+            cat.appIds.clear()
+            cat.appIds.addAll(exportedOrderIds)
+            cat.appIds.addAll(remaining)
+        }
+    }
+
+    private fun applyImportedBrandingLocked(importedBranding: BrandingExport) {
+        val colorSource = importedBranding.colorSource?.let { raw ->
+            Branding.ColorSource.entries.firstOrNull { it.value.equals(raw, ignoreCase = true) }
+        }
+        branding = branding.copy(
+            name = importedBranding.name ?: branding.defaultName,
+            logo = importedBranding.logo,
+            logoUrl = importedBranding.logo?.let { imageUrl(it) },
+            customized = true,
+            colorSource = colorSource,
+            predefinedPalette = importedBranding.predefinedPalette,
+            customColor = importedBranding.customColor,
+            allowUserColorOverride = importedBranding.allowUserColorOverride ?: true
+        )
+    }
+
+    private fun allocateId(preferredId: Long?, existingIds: Set<Long>, fallbackNext: Long): Long =
+        if (preferredId != null && preferredId > 0L && preferredId !in existingIds) {
+            preferredId
+        } else {
+            var candidate = fallbackNext
+            while (candidate in existingIds) {
+                candidate++
+            }
+            candidate
+        }
 
     fun listRealms(): Response<List<String>> = Response.success(mockRealms)
 
@@ -788,7 +838,7 @@ class DemoBackendStore @Inject constructor(
         val entry = iconCatalog.firstOrNull {
             it.reference.equals(request.reference, ignoreCase = true)
         }
-        val filename = "${entry?.reference ?: "generic-web"}.svg"
+        val filename = "${entry?.reference ?: GENERIC_WEB_ICON}.svg"
         return Response.success(ImageUploadResponse(filename = filename, url = imageUrl(filename)))
     }
 
@@ -798,7 +848,7 @@ class DemoBackendStore @Inject constructor(
             val ref = entry.reference.orEmpty()
             ref.isNotBlank() && host.contains(ref)
         }
-        val filename = "${matched?.reference ?: "generic-web"}.svg"
+        val filename = "${matched?.reference ?: GENERIC_WEB_ICON}.svg"
         return Response.success(ImageUploadResponse(filename = filename, url = imageUrl(filename)))
     }
 
@@ -831,11 +881,11 @@ class DemoBackendStore @Inject constructor(
             url = "https://grafana.com",
             icon = "grafana.svg",
             clientId = "grafana",
-            realm = "demo-homelab",
+            realm = DEMO_REALM,
             roles = listOf("admin", "editor", "viewer"),
             categoryId = catMonitoring
         )
-        val appPrometheus = addSeedApp(
+        addSeedApp(
             name = "Prometheus",
             url = "https://prometheus.io",
             icon = "prometheus.svg",
@@ -844,8 +894,8 @@ class DemoBackendStore @Inject constructor(
             roles = emptyList(),
             categoryId = catMonitoring
         )
-        val appUptime = addSeedApp(
-            name = "Uptime Kuma",
+        addSeedApp(
+            name = APP_UPTIME_KUMA,
             url = "https://uptime.kuma.pet",
             icon = "uptime.svg",
             clientId = null,
@@ -858,7 +908,7 @@ class DemoBackendStore @Inject constructor(
             url = "https://nextcloud.com",
             icon = "nextcloud.svg",
             clientId = "nextcloud",
-            realm = "demo-homelab",
+            realm = DEMO_REALM,
             roles = listOf("admin", "user"),
             categoryId = catCloud
         )
@@ -867,12 +917,12 @@ class DemoBackendStore @Inject constructor(
             url = "https://immich.app",
             icon = "immich.svg",
             clientId = "immich",
-            realm = "demo-homelab",
+            realm = DEMO_REALM,
             roles = listOf("admin", "user"),
             categoryId = catCloud
         )
-        val appPaperless = addSeedApp(
-            name = "Paperless-ngx",
+        addSeedApp(
+            name = APP_PAPERLESS,
             url = "https://docs.paperless-ngx.com",
             icon = "paperless.svg",
             clientId = null,
@@ -880,7 +930,7 @@ class DemoBackendStore @Inject constructor(
             roles = emptyList(),
             categoryId = catCloud
         )
-        val appJellyfin = addSeedApp(
+        addSeedApp(
             name = "Jellyfin",
             url = "https://jellyfin.org",
             icon = "jellyfin.svg",
@@ -889,8 +939,8 @@ class DemoBackendStore @Inject constructor(
             roles = emptyList(),
             categoryId = catMedia
         )
-        val appHomeAssistant = addSeedApp(
-            name = "Home Assistant",
+        addSeedApp(
+            name = APP_HOME_ASSISTANT,
             url = "https://www.home-assistant.io",
             icon = "homeassistant.svg",
             clientId = null,
@@ -903,11 +953,11 @@ class DemoBackendStore @Inject constructor(
             url = "https://about.gitea.com",
             icon = "gitea.svg",
             clientId = "gitea",
-            realm = "demo-homelab",
+            realm = DEMO_REALM,
             roles = listOf("admin", "maintainer", "user"),
             categoryId = catDev
         )
-        val appVaultwarden = addSeedApp(
+        addSeedApp(
             name = "Vaultwarden",
             url = "https://github.com/dani-garcia/vaultwarden",
             icon = "vaultwarden.svg",
@@ -922,17 +972,17 @@ class DemoBackendStore @Inject constructor(
             email = "alex@demo.porturl.local",
             firstName = "Alex",
             lastName = "Demo",
-            roles = mutableSetOf(
+            roles = setOf(
                 ROLE_ADMIN,
                 "APP_${appGrafana}_admin",
                 "APP_${appNextcloud}_admin",
                 "APP_${appImmich}_admin",
                 "APP_${appGitea}_admin",
                 accessRoleName("Prometheus"),
-                accessRoleName("Uptime Kuma"),
-                accessRoleName("Paperless-ngx"),
+                accessRoleName(APP_UPTIME_KUMA),
+                accessRoleName(APP_PAPERLESS),
                 accessRoleName("Jellyfin"),
-                accessRoleName("Home Assistant"),
+                accessRoleName(APP_HOME_ASSISTANT),
                 accessRoleName("Vaultwarden")
             )
         )
@@ -942,12 +992,12 @@ class DemoBackendStore @Inject constructor(
             email = "sam@demo.porturl.local",
             firstName = "Sam",
             lastName = "Member",
-            roles = mutableSetOf(
+            roles = setOf(
                 "APP_${appGrafana}_viewer",
                 "APP_${appNextcloud}_user",
                 "APP_${appImmich}_user",
                 accessRoleName("Jellyfin"),
-                accessRoleName("Home Assistant")
+                accessRoleName(APP_HOME_ASSISTANT)
             )
         )
 
@@ -956,9 +1006,9 @@ class DemoBackendStore @Inject constructor(
             email = "jordan@demo.porturl.local",
             firstName = "Jordan",
             lastName = "Guest",
-            roles = mutableSetOf(
+            roles = setOf(
                 accessRoleName("Jellyfin"),
-                accessRoleName("Paperless-ngx")
+                accessRoleName(APP_PAPERLESS)
             )
         )
     }
@@ -993,7 +1043,7 @@ class DemoBackendStore @Inject constructor(
             icon = icon,
             clientId = clientId,
             realm = realm,
-            availableRoles = roles.toMutableList()
+            availableRoles = roles
         )
         categories[categoryId]?.appIds?.add(id)
         return id
@@ -1004,7 +1054,7 @@ class DemoBackendStore @Inject constructor(
         email: String,
         firstName: String,
         lastName: String,
-        roles: MutableSet<String>
+        roles: Set<String>
     ): Long {
         val id = nextUserId++
         users[id] = StoredUser(
@@ -1015,30 +1065,39 @@ class DemoBackendStore @Inject constructor(
             lastName = lastName,
             providerUserId = "demo-user-$id",
             image = null,
-            roles = roles
+            roles = roles.toMutableSet()
         )
         return id
     }
 
     private fun defaultDemoBranding(): Branding = Branding(
         name = "PortUrl Demo",
-        logo = "porturl-demo.svg",
-        logoUrl = imageUrl("porturl-demo.svg"),
+        logo = DEMO_LOGO_FILE,
+        logoUrl = imageUrl(DEMO_LOGO_FILE),
         customized = false,
         defaultName = "PortUrl Demo",
-        defaultLogoUrl = imageUrl("porturl-demo.svg"),
+        defaultLogoUrl = imageUrl(DEMO_LOGO_FILE),
         colorSource = null,
         predefinedPalette = null,
         customColor = null,
         allowUserColorOverride = true
     )
 
-    private fun activeUserLocked(): StoredUser {
-        val targetId = when (demoModeManager.persona.value) {
-            DemoPersona.ADMIN -> adminUserId
-            DemoPersona.STANDARD_USER -> standardUserId
-        }
-        return users[targetId] ?: users[adminUserId] ?: users.values.first()
+    private fun activeUserLocked(): StoredUser = when (demoModeManager.persona.value) {
+        DemoPersona.ADMIN -> users[adminUserId] ?: users.values.first { isAdminUser(it) }
+        DemoPersona.STANDARD_USER -> users[standardUserId]
+            ?: users.values.firstOrNull { !isAdminUser(it) }
+            ?: run {
+                val recreatedId = addSeedUser(
+                    username = "sam",
+                    email = "sam@demo.porturl.local",
+                    firstName = "Sam",
+                    lastName = "Member",
+                    roles = emptySet()
+                )
+                standardUserId = recreatedId
+                users.getValue(recreatedId)
+            }
     }
 
     private fun isAdminUser(user: StoredUser): Boolean =
@@ -1146,6 +1205,15 @@ class DemoBackendStore @Inject constructor(
 
     companion object {
         private const val ROLE_ADMIN = "ROLE_ADMIN"
+        private const val DEMO_REALM = "demo-homelab"
+        private const val APP_UPTIME_KUMA = "Uptime Kuma"
+        private const val APP_PAPERLESS = "Paperless-ngx"
+        private const val APP_HOME_ASSISTANT = "Home Assistant"
+        private const val DEMO_LOGO_FILE = "porturl-demo.svg"
+        private const val GENERIC_WEB_ICON = "generic-web"
+        private const val ERR_CATEGORY_NOT_FOUND = "Category not found"
+        private const val ERR_APPLICATION_NOT_FOUND = "Application not found"
+        private const val ERR_USER_NOT_FOUND = "User not found"
         private val NON_ALPHANUMERIC_REGEX = Regex("[^A-Z0-9]")
     }
 }

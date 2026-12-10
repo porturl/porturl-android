@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -174,54 +175,23 @@ fun SettingsScreen(
         }
     )
 
-    if (showRestartDialog) {
-        AlertDialog(
-            onDismissRequest = { showRestartDialog = false },
-            title = { Text(stringResource(id = R.string.settings_restart_dialog_title)) },
-            text = { Text(stringResource(id = R.string.settings_restart_dialog_text)) },
-            confirmButton = {
-                Button(onClick = {
-                    val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
-                    intent?.addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    intent?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    context.startActivity(intent)
-                    exitProcess(0)
-                }) {
-                    Text(stringResource(id = R.string.settings_restart_button))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRestartDialog = false }) {
-                    Text(stringResource(id = R.string.cancel))
-                }
-            }
-        )
-    }
-
-    if (showImportWarning) {
-        AlertDialog(
-            onDismissRequest = { showImportWarning = false },
-            title = { Text(stringResource(id = R.string.settings_admin_import_warning_title)) },
-            text = { Text(stringResource(id = R.string.settings_admin_import_warning_text)) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showImportWarning = false
-                        importLauncher.launch(arrayOf("application/x-yaml", "application/yaml", "text/yaml", "*/*"))
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text(stringResource(id = R.string.ok))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showImportWarning = false }) {
-                    Text(stringResource(id = R.string.cancel))
-                }
-            }
-        )
-    }
-
+    SettingsDialogs(
+        showRestartDialog = showRestartDialog,
+        showImportWarning = showImportWarning,
+        onDismissRestart = { showRestartDialog = false },
+        onConfirmRestart = {
+            val intent = context.packageManager.getLaunchIntentForPackage(context.packageName)
+            intent?.addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            intent?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            exitProcess(0)
+        },
+        onDismissImportWarning = { showImportWarning = false },
+        onConfirmImport = {
+            showImportWarning = false
+            importLauncher.launch(arrayOf("application/x-yaml", "application/yaml", "text/yaml", "*/*"))
+        }
+    )
 
     LaunchedEffect(validationState) {
         if (validationState == ValidationState.SUCCESS) {
@@ -251,7 +221,7 @@ fun SettingsScreen(
                         IconButton(onClick = { navigator.goBack() }) {
                             Icon(
                                 Icons.AutoMirrored.Filled.ArrowBack,
-                                contentDescription = stringResource(    id = R.string.back_description)
+                                contentDescription = stringResource(id = R.string.back_description)
                             )
                         }
                     }
@@ -259,189 +229,280 @@ fun SettingsScreen(
             }
         ) { paddingValues ->
             userPreferences?.let { prefs ->
-                LazyVerticalStaggeredGrid(
-                    columns = StaggeredGridCells.Adaptive(minSize = 400.dp),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(paddingValues)
-                        .padding(horizontal = 16.dp),
-                    verticalItemSpacing = 16.dp,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp)
-                ) {
-                    item(span = StaggeredGridItemSpan.FullLine) {
-                        Spacer(modifier = Modifier.height(0.dp))
-                    }
-
-                    if (isDemoMode) {
-                        item {
-                            SettingsSection {
-                                DemoModeSettings(
-                                    onResetDemoData = { viewModel.resetDemoData() },
-                                    onExitDemoMode = onExitDemoMode
-                                )
-                            }
-                        }
-                    }
-
-                    item {
-                        SettingsSection {
-                            if (isDemoMode) {
-                                DemoDisabledServerSettings(onExitDemoMode = onExitDemoMode)
-                            } else {
-                                ServerSettings(viewModel = viewModel)
-                            }
-                        }
-                    }
-                    item {
-                        SettingsSection {
-                            if (isDemoMode) {
-                                DemoDisabledVpnSettings()
-                            } else {
-                                VpnSettings(
-                                    vpnConfig = vpnConfig,
-                                    vpnEnvironment = vpnEnvironment,
-                                    backendStatus = backendStatus,
-                                    onSaveVpnConfig = { viewModel.saveVpnConfig(it) },
-                                    onTestConnect = { viewModel.testVpnConnect(it) },
-                                    onTestDisconnect = { viewModel.testVpnDisconnect(it) },
-                                    onRefreshEnvironment = { viewModel.refreshVpnEnvironment() },
-                                    onOpenVpnApp = { viewModel.openVpnApp(it) },
-                                    onOpenVpnAppAndConnect = { provider, config ->
-                                        viewModel.openVpnAppAndConnect(provider, config)
-                                    },
-                                    onOpenVpnAppSettings = { viewModel.openVpnAppSettings(it) },
-                                    onOpenAppSettings = { viewModel.openAppPermissionSettings() }
-                                )
-                            }
-                        }
-                    }
-                    item {
-                        SettingsSection {
-                            ThemeSettings(
-                                selectedThemeMode = prefs.themeMode,
-                                onThemeModeSelected = { viewModel.saveThemeMode(it) },
-                                translucentBackground = prefs.translucentBackground,
-                                onTranslucentBackgroundChange = { viewModel.saveTranslucentBackground(it) }
-                            )
-                        }
-                    }
-                    item {
-                        SettingsSection {
-                            ColorSettings(
-                                userPreferences = prefs,
-                                branding = settingsState.brandingInfo,
-                                onColorSourceSelected = { viewModel.saveColorSource(it) },
-                                onPredefinedColorSelected = { viewModel.savePredefinedColorName(it) },
-                                onCustomColorsSelected = { viewModel.saveCustomColors(it) },
-                                onClearColorPreference = { viewModel.clearColorPreference() }
-                            )
-                        }
-                    }
-                    item {
-                        SettingsSection {
-                            LanguageSettings(
-                                currentLanguage = settingsState.selectedLanguage,
-                                availableLanguages = settingsState.availableLanguages,
-                                onLanguageSelected = {
-                                    viewModel.changeLanguage(it)
-                                    (context as? Activity)?.recreate()
-                                }
-                            )
-                        }
-                    }
-                    item {
-                        SettingsSection {
-                            if (isDemoMode) {
-                                DemoDisabledTelemetrySettings()
-                            } else {
-                                TelemetrySettings(
-                                    telemetryEnabled = prefs.telemetryEnabled,
-                                    telemetryInfo = settingsState.telemetryInfo,
-                                    onTelemetryEnabledChange = {
-                                        viewModel.saveTelemetryEnabled(it)
-                                        showRestartDialog = true
-                                    }
-                                )
-                            }
-                        }
-                    }
-                    if (isAdmin) {
-                        item {
-                            SettingsSection {
-                                BrandingSettingsSection(
-                                    branding = settingsState.branding,
-                                    backendUrl = backendUrl,
-                                    isSaving = settingsState.isSavingBranding,
-                                    isUploadingLogo = settingsState.isUploadingBrandingLogo,
-                                    iconCatalogResults = settingsState.brandingIconCatalogResults,
-                                    isSearchingIcons = settingsState.isSearchingBrandingIcons,
-                                    onSearchIcons = { viewModel.searchBrandingIcons(it) },
-                                    onUploadLogo = { uri, onUploaded ->
-                                        viewModel.uploadBrandingLogo(uri, onUploaded)
-                                    },
-                                    onFetchCatalogIcon = { entry, onFetched ->
-                                        viewModel.fetchBrandingCatalogIcon(entry, onFetched)
-                                    },
-                                    onSaveBranding = { request, onSaved ->
-                                        viewModel.saveBranding(request, onSaved)
-                                    },
-                                    onResetBranding = { onReset ->
-                                        viewModel.resetBranding(onReset)
-                                    }
-                                )
-                            }
-                        }
-                        item {
-                            SettingsSection {
-                                AdminOperations(
-                                    onExportClick = { exportLauncher.launch("porturl_export.yaml") },
-                                    onImportClick = { showImportWarning = true }
-                                )
-                            }
-                        }
-                    }
-
-                    item(span = StaggeredGridItemSpan.FullLine) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 16.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = stringResource(id = R.string.settings_app_version, settingsState.appVersion),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                if (settingsState.isDebugBuild) {
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = stringResource(id = R.string.settings_app_debug_label),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                if (settingsState.isPlayStore) {
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = stringResource(id = R.string.settings_app_play_store_label),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    item(span = StaggeredGridItemSpan.FullLine) {
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
-                }
+                SettingsGridContent(
+                    paddingValues = paddingValues,
+                    prefs = prefs,
+                    vpnConfig = vpnConfig,
+                    vpnEnvironment = vpnEnvironment,
+                    backendStatus = backendStatus,
+                    settingsState = settingsState,
+                    isAdmin = isAdmin,
+                    isDemoMode = isDemoMode,
+                    backendUrl = backendUrl,
+                    viewModel = viewModel,
+                    onExitDemoMode = onExitDemoMode,
+                    onLanguageChanged = {
+                        viewModel.changeLanguage(it)
+                        (context as? Activity)?.recreate()
+                    },
+                    onTelemetryChanged = {
+                        viewModel.saveTelemetryEnabled(it)
+                        showRestartDialog = true
+                    },
+                    onExportClick = { exportLauncher.launch("porturl_export.yaml") },
+                    onImportClick = { showImportWarning = true }
+                )
             } ?: Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator()
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDialogs(
+    showRestartDialog: Boolean,
+    showImportWarning: Boolean,
+    onDismissRestart: () -> Unit,
+    onConfirmRestart: () -> Unit,
+    onDismissImportWarning: () -> Unit,
+    onConfirmImport: () -> Unit
+) {
+    if (showRestartDialog) {
+        AlertDialog(
+            onDismissRequest = onDismissRestart,
+            title = { Text(stringResource(id = R.string.settings_restart_dialog_title)) },
+            text = { Text(stringResource(id = R.string.settings_restart_dialog_text)) },
+            confirmButton = {
+                Button(onClick = onConfirmRestart) {
+                    Text(stringResource(id = R.string.settings_restart_button))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissRestart) {
+                    Text(stringResource(id = R.string.cancel))
+                }
+            }
+        )
+    }
+
+    if (showImportWarning) {
+        AlertDialog(
+            onDismissRequest = onDismissImportWarning,
+            title = { Text(stringResource(id = R.string.settings_admin_import_warning_title)) },
+            text = { Text(stringResource(id = R.string.settings_admin_import_warning_text)) },
+            confirmButton = {
+                Button(
+                    onClick = onConfirmImport,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text(stringResource(id = R.string.ok))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissImportWarning) {
+                    Text(stringResource(id = R.string.cancel))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsGridContent(
+    paddingValues: PaddingValues,
+    prefs: UserPreferences,
+    vpnConfig: VpnConfig,
+    vpnEnvironment: VpnEnvironmentStatus,
+    backendStatus: org.friesoft.porturl.data.network.BackendStatus,
+    settingsState: org.friesoft.porturl.viewmodels.SettingState,
+    isAdmin: Boolean,
+    isDemoMode: Boolean,
+    backendUrl: String,
+    viewModel: SettingsViewModel,
+    onExitDemoMode: () -> Unit,
+    onLanguageChanged: (String) -> Unit,
+    onTelemetryChanged: (Boolean) -> Unit,
+    onExportClick: () -> Unit,
+    onImportClick: () -> Unit
+) {
+    LazyVerticalStaggeredGrid(
+        columns = StaggeredGridCells.Adaptive(minSize = 400.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(paddingValues)
+            .padding(horizontal = 16.dp),
+        verticalItemSpacing = 16.dp,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        item(span = StaggeredGridItemSpan.FullLine) {
+            Spacer(modifier = Modifier.height(0.dp))
+        }
+
+        if (isDemoMode) {
+            item {
+                SettingsSection {
+                    DemoModeSettings(
+                        onResetDemoData = { viewModel.resetDemoData() },
+                        onExitDemoMode = onExitDemoMode
+                    )
+                }
+            }
+        }
+
+        item {
+            SettingsSection {
+                if (isDemoMode) {
+                    DemoDisabledServerSettings(onExitDemoMode = onExitDemoMode)
+                } else {
+                    ServerSettings(viewModel = viewModel)
+                }
+            }
+        }
+        item {
+            SettingsSection {
+                if (isDemoMode) {
+                    DemoDisabledVpnSettings()
+                } else {
+                    VpnSettings(
+                        vpnConfig = vpnConfig,
+                        vpnEnvironment = vpnEnvironment,
+                        backendStatus = backendStatus,
+                        onSaveVpnConfig = { viewModel.saveVpnConfig(it) },
+                        onTestConnect = { viewModel.testVpnConnect(it) },
+                        onTestDisconnect = { viewModel.testVpnDisconnect(it) },
+                        onRefreshEnvironment = { viewModel.refreshVpnEnvironment() },
+                        onOpenVpnApp = { viewModel.openVpnApp(it) },
+                        onOpenVpnAppAndConnect = { provider, config ->
+                            viewModel.openVpnAppAndConnect(provider, config)
+                        },
+                        onOpenVpnAppSettings = { viewModel.openVpnAppSettings(it) },
+                        onOpenAppSettings = { viewModel.openAppPermissionSettings() }
+                    )
+                }
+            }
+        }
+        item {
+            SettingsSection {
+                ThemeSettings(
+                    selectedThemeMode = prefs.themeMode,
+                    onThemeModeSelected = { viewModel.saveThemeMode(it) },
+                    translucentBackground = prefs.translucentBackground,
+                    onTranslucentBackgroundChange = { viewModel.saveTranslucentBackground(it) }
+                )
+            }
+        }
+        item {
+            SettingsSection {
+                ColorSettings(
+                    userPreferences = prefs,
+                    branding = settingsState.brandingInfo,
+                    onColorSourceSelected = { viewModel.saveColorSource(it) },
+                    onPredefinedColorSelected = { viewModel.savePredefinedColorName(it) },
+                    onCustomColorsSelected = { viewModel.saveCustomColors(it) },
+                    onClearColorPreference = { viewModel.clearColorPreference() }
+                )
+            }
+        }
+        item {
+            SettingsSection {
+                LanguageSettings(
+                    currentLanguage = settingsState.selectedLanguage,
+                    availableLanguages = settingsState.availableLanguages,
+                    onLanguageSelected = onLanguageChanged
+                )
+            }
+        }
+        item {
+            SettingsSection {
+                if (isDemoMode) {
+                    DemoDisabledTelemetrySettings()
+                } else {
+                    TelemetrySettings(
+                        telemetryEnabled = prefs.telemetryEnabled,
+                        telemetryInfo = settingsState.telemetryInfo,
+                        onTelemetryEnabledChange = onTelemetryChanged
+                    )
+                }
+            }
+        }
+        if (isAdmin) {
+            item {
+                SettingsSection {
+                    BrandingSettingsSection(
+                        branding = settingsState.branding,
+                        backendUrl = backendUrl,
+                        isSaving = settingsState.isSavingBranding,
+                        isUploadingLogo = settingsState.isUploadingBrandingLogo,
+                        iconCatalogResults = settingsState.brandingIconCatalogResults,
+                        isSearchingIcons = settingsState.isSearchingBrandingIcons,
+                        onSearchIcons = { viewModel.searchBrandingIcons(it) },
+                        onUploadLogo = { uri, onUploaded ->
+                            viewModel.uploadBrandingLogo(uri, onUploaded)
+                        },
+                        onFetchCatalogIcon = { entry, onFetched ->
+                            viewModel.fetchBrandingCatalogIcon(entry, onFetched)
+                        },
+                        onSaveBranding = { request, onSaved ->
+                            viewModel.saveBranding(request, onSaved)
+                        },
+                        onResetBranding = { onReset ->
+                            viewModel.resetBranding(onReset)
+                        }
+                    )
+                }
+            }
+            item {
+                SettingsSection {
+                    AdminOperations(
+                        onExportClick = onExportClick,
+                        onImportClick = onImportClick
+                    )
+                }
+            }
+        }
+
+        item(span = StaggeredGridItemSpan.FullLine) {
+            SettingsVersionFooter(settingsState = settingsState)
+        }
+
+        item(span = StaggeredGridItemSpan.FullLine) {
+            Spacer(modifier = Modifier.height(16.dp))
+        }
+    }
+}
+
+@Composable
+private fun SettingsVersionFooter(settingsState: org.friesoft.porturl.viewmodels.SettingState) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = stringResource(id = R.string.settings_app_version, settingsState.appVersion),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (settingsState.isDebugBuild) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = stringResource(id = R.string.settings_app_debug_label),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (settingsState.isPlayStore) {
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = stringResource(id = R.string.settings_app_play_store_label),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }

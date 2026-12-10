@@ -52,12 +52,33 @@ class DemoImageStoreTest {
     @Test
     fun `clear removes all entries and resets total bytes`() {
         val store = DemoImageStore(maxTotalBytes = 1024)
-        val filename = store.put(ByteArray(32), "image/webp", "webp")
+        val filename = store.put(ByteArray(32), "image/webp", "")
+        assertTrue(filename.endsWith(".png"))
 
         store.clear()
 
         assertNull(store.get(filename))
         assertEquals(0, store.size())
         assertEquals(0L, store.totalBytes())
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun `constructor rejects non-positive maxTotalBytes`() {
+        DemoImageStore(maxTotalBytes = 0L)
+    }
+
+    @Test
+    fun `StoredDemoImage equality and hashCode compare content and mime type`() {
+        val a = StoredDemoImage(byteArrayOf(1, 2), "image/png")
+        val b = StoredDemoImage(byteArrayOf(1, 2), "image/png")
+        val diffBytes = StoredDemoImage(byteArrayOf(1, 3), "image/png")
+        val diffType = StoredDemoImage(byteArrayOf(1, 2), "image/jpeg")
+
+        assertEquals(a, a)
+        assertEquals(a, b)
+        assertEquals(a.hashCode(), b.hashCode())
+        assertTrue(a != diffBytes)
+        assertTrue(a != diffType)
+        assertTrue(!a.equals("not-an-image"))
     }
 }

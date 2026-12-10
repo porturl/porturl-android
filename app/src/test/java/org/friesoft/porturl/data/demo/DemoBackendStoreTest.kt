@@ -107,31 +107,98 @@ class DemoBackendStoreTest {
     }
 
     @Test
-    fun `deleting admin user returns 403 while deleting standard user succeeds`() = runBlocking {
+    fun `deleting admin or reserved standard persona returns 403 while deleting guest succeeds`() = runBlocking {
         val users = store.getAllUsers().body()!!
         val admin = users.first { it.username == "demo-admin" }
+        val sam = users.first { it.username == "sam" }
         val guest = users.first { it.username == "jordan" }
 
         val adminDelete = store.deleteUser(admin.id!!)
         assertEquals(403, adminDelete.code())
         assertTrue(adminDelete.errorBody()!!.string().contains("Admin users cannot be deleted"))
 
+        val standardDelete = store.deleteUser(sam.id!!)
+        assertEquals(403, standardDelete.code())
+
         val guestDelete = store.deleteUser(guest.id!!)
         assertTrue(guestDelete.isSuccessful)
         assertEquals(2, store.getAllUsers().body()!!.size)
+
+        assertEquals(404, store.deleteUser(9999L).code())
+        assertEquals(404, store.getUserById(9999L).code())
+        assertEquals(404, store.getUserRoles(9999L).code())
+    }
+
+    @Test
+    fun `renaming an application migrates user access grants so standard persona retains visibility`() = runBlocking {
+        val jellyfin = store.getVisibleApplications().body()!!
+            .first { it.application?.name == "Jellyfin" }.application!!
+
+        val renamed = store.updateApplication(
+            jellyfin.id!!,
+            ApplicationUpdateRequest(name = "Media Hub", url = jellyfin.url)
+        )
+        assertTrue(renamed.isSuccessful)
+
+        manager.switchPersona(DemoPersona.STANDARD_USER)
+        val visibleNames = store.getVisibleApplications().body()!!.mapNotNull { it.application?.name }
+        assertTrue("Standard user must keep visibility after rename", "Media Hub" in visibleNames)
+        val samRoles = store.getCurrentUserRoles().body()!!
+        assertTrue("APP_MEDIA_HUB_ACCESS" in samRoles)
+        assertFalse("APP_JELLYFIN_ACCESS" in samRoles)
+    }
+
+    @Test
+    fun `export and import preserves application IDs for retained grants and restores custom category app order`() = runBlocking {
+        val appsBefore = store.getVisibleApplications().body()!!.mapNotNull { it.application }
+        val grafana = appsBefore.first { it.name == "Grafana" }
+        val nextcloud = appsBefore.first { it.name == "Nextcloud" }
+        val monitoringCat = store.findAllCategories(includeEmpty = false).body()!!.first { it.name == "Monitoring" }
+
+        // Delete Grafana, reorder Monitoring apps, save as global default, then export & re-import
+        assertTrue(store.deleteApplication(grafana.id!!).isSuccessful)
+        val monitoringAppsBefore = store.findApplicationsByCategory(monitoringCat.id!!).body()!!
+        val reversedIds = monitoringAppsBefore.mapNotNull { it.id }.reversed()
+        val reversedNames = monitoringAppsBefore.mapNotNull { it.name }.reversed()
+        assertTrue(store.reorderApplicationsInCategory(monitoringCat.id, reversedIds).isSuccessful)
+        assertTrue(store.saveLayoutAsGlobalDefault().isSuccessful)
+
+        val exported = store.exportData().body()!!
+        assertTrue(store.importData(exported).isSuccessful)
+
+        // Verify category application order was restored
+        val monitoringAppsAfter = store.findApplicationsByCategory(monitoringCat.id).body()!!
+        assertEquals(reversedNames, monitoringAppsAfter.mapNotNull { it.name })
+
+        // Verify Nextcloud kept its ID and Sam still sees Nextcloud (not shifted onto another app)
+        val nextcloudAfter = store.findOneApplication(nextcloud.id!!).body()
+        assertEquals("Nextcloud", nextcloudAfter?.name)
+
+        manager.switchPersona(DemoPersona.STANDARD_USER)
+        val samVisible = store.getVisibleApplications().body()!!.mapNotNull { it.application?.name }
+        assertTrue("Nextcloud" in samVisible)
+        assertFalse("Paperless-ngx" in samVisible)
     }
 
     @Test
     fun `creating user validates uniqueness and supports updating profile`() = runBlocking {
+        assertEquals(400, store.createUser(User(username = "   ")).code())
+
         val created = store.createUser(User(username = "newbie", email = "new@demo.porturl.local"))
         assertEquals(201, created.code())
-        assertNotNull(created.body()?.id)
+        val createdId = created.body()!!.id!!
+        assertNotNull(createdId)
 
         val duplicateUsername = store.createUser(User(username = "NEWBIE", email = "other@demo.porturl.local"))
         assertEquals(409, duplicateUsername.code())
 
         val duplicateEmail = store.createUser(User(username = "other", email = "new@demo.porturl.local"))
         assertEquals(409, duplicateEmail.code())
+
+        assertEquals(409, store.updateUser(createdId, User(username = "sam")).code())
+        assertEquals(409, store.updateUser(createdId, User(username = "newbie", email = "sam@demo.porturl.local")).code())
+        assertEquals(404, store.updateUser(9999L, User(username = "missing")).code())
+        assertTrue(store.updateUser(createdId, User(username = "newbie2", email = "new2@demo.porturl.local", firstName = "New")).isSuccessful)
 
         val updatedCurrent = store.updateCurrentUser(UserUpdateRequest(firstName = "Updated", image = "avatar.png"))
         assertTrue(updatedCurrent.isSuccessful)
@@ -141,33 +208,57 @@ class DemoBackendStoreTest {
 
     @Test
     fun `category and application CRUD, reordering, move, and layout reset work end to end`() = runBlocking {
+        assertEquals(400, store.addCategory(Category(name = " ")).code())
+        assertEquals(409, store.addCategory(Category(name = "Monitoring")).code())
+        assertEquals(404, store.findCategoryById(9999L).code())
+        assertEquals(404, store.updateCategory(9999L, Category(name = "X")).code())
+        assertEquals(404, store.deleteCategory(9999L).code())
+        assertEquals(404, store.findApplicationsByCategory(9999L).code())
+        assertEquals(404, store.reorderApplicationsInCategory(9999L, emptyList()).code())
+        assertEquals(404, store.updateCategorySortMode(9999L, UpdateCategorySortModeRequest(UpdateCategorySortModeRequest.ApplicationSortMode.CUSTOM)).code())
+        assertEquals(400, store.createApplication(ApplicationCreateRequest(name = " ")).code())
+        assertEquals(404, store.findOneApplication(9999L).code())
+        assertEquals(404, store.updateApplication(9999L, ApplicationUpdateRequest(name = "X")).code())
+        assertEquals(404, store.deleteApplication(9999L).code())
+        assertEquals(404, store.getApplicationRoles(9999L).code())
+        assertEquals(404, store.moveApplication(9999L, MoveApplicationRequest(1, 1, 0)).code())
+        assertEquals(404, store.setApplicationCategories(9999L, listOf(1)).code())
+
         val newCat = store.addCategory(Category(name = "Custom Lab", description = "Sandbox")).body()!!
         val newApp = store.createApplication(
             ApplicationCreateRequest(
                 name = "BookStack",
                 url = "https://www.bookstackapp.com",
                 icon = "bookstack.svg",
+                clientId = "bookstack",
+                realm = "demo-homelab",
                 categories = listOf(newCat)
             )
         ).body()!!
+        assertEquals(listOf("admin", "user"), store.getApplicationRoles(newApp.id!!).body())
 
         val appsInNewCat = store.findApplicationsByCategory(newCat.id!!).body()!!
         assertEquals(listOf(newApp.id), appsInNewCat.map { it.id })
 
         // Update app
         val renamed = store.updateApplication(
-            newApp.id!!,
+            newApp.id,
             ApplicationUpdateRequest(name = "BookStack Wiki", url = "https://www.bookstackapp.com", categories = listOf(newCat))
         ).body()!!
         assertEquals("BookStack Wiki", renamed.name)
 
         // Move app to first category & reorder
         val firstCat = store.findAllCategories(includeEmpty = false).body()!!.first()
+        assertEquals(400, store.moveApplication(newApp.id, MoveApplicationRequest(newCat.id, null, 0)).code())
+        assertEquals(404, store.moveApplication(newApp.id, MoveApplicationRequest(newCat.id, 9999L, 0)).code())
         store.moveApplication(
             newApp.id,
             MoveApplicationRequest(fromCategoryId = newCat.id, toCategoryId = firstCat.id, targetIndex = 0)
         )
         assertEquals(newApp.id, store.findApplicationsByCategory(firstCat.id!!).body()!!.first().id)
+
+        // Set multiple categories
+        assertTrue(store.setApplicationCategories(newApp.id, listOf(newCat.id, firstCat.id)).isSuccessful)
 
         // Sort mode alphabetical
         store.updateCategorySortMode(
@@ -220,19 +311,28 @@ class DemoBackendStoreTest {
 
     @Test
     fun `image upload, icon catalog search, favicon fetch, and realm scan work offline`() = runBlocking {
-        val body = byteArrayOf(1, 2, 3, 4).toRequestBody("image/png".toMediaType())
-        val part = MultipartBody.Part.createFormData("file", "photo.png", body)
-        val upload = store.uploadImage(part)
-        assertTrue(upload.isSuccessful)
-        val filename = upload.body()!!.filename!!
-        assertTrue(store.serveImage(filename).isSuccessful)
+        assertEquals(400, store.uploadImage(null).code())
+        assertEquals(404, store.serveImage("missing.png").code())
 
+        listOf("image/png" to "png", "image/jpeg" to "jpg", "image/webp" to "webp", "image/gif" to "gif", "image/svg+xml" to "svg")
+            .forEach { (mime, ext) ->
+                val body = byteArrayOf(1, 2, 3, 4).toRequestBody(mime.toMediaType())
+                val part = MultipartBody.Part.createFormData("file", "photo.$ext", body)
+                val upload = store.uploadImage(part)
+                assertTrue(upload.isSuccessful)
+                val filename = upload.body()!!.filename!!
+                assertTrue(filename.endsWith(".$ext"))
+                assertTrue(store.serveImage(filename).isSuccessful)
+            }
+
+        assertTrue(store.searchIcons(null, 5).body()!!.size == 5)
         val icons = store.searchIcons("graf", 10).body()!!
         assertEquals(1, icons.size)
         assertEquals("grafana", icons.first().reference)
 
         val fetched = store.fetchIconFromCatalog(IconFetchRequest(reference = "grafana")).body()!!
         assertEquals("grafana.svg", fetched.filename)
+        assertEquals("generic-web.svg", store.fetchIconFromCatalog(IconFetchRequest(reference = "unknown-ref")).body()!!.filename)
 
         val faviconKnown = store.fetchFaviconFromUrl(FaviconFetchRequest(url = "https://grafana.com")).body()!!
         assertEquals("grafana.svg", faviconKnown.filename)
@@ -241,6 +341,7 @@ class DemoBackendStoreTest {
 
         assertEquals(listOf("demo-homelab", "master"), store.listRealms().body())
         assertTrue(store.scanRealmClients("demo-homelab").body()!!.isNotEmpty())
+        assertTrue(store.scanRealmClients("unknown").body()!!.isEmpty())
 
         store.reset()
         assertEquals(0, imageStore.size())

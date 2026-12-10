@@ -86,6 +86,8 @@ class AuthViewModel @Inject constructor(
     private val _isBackendUrlValid = MutableStateFlow(false)
     val isBackendUrlValid = _isBackendUrlValid.asStateFlow()
 
+    private var authExchangeJob: kotlinx.coroutines.Job? = null
+
     val backendUrl: StateFlow<String> = settingsRepository.backendUrl
         .stateIn(
             scope = viewModelScope,
@@ -185,6 +187,8 @@ class AuthViewModel @Inject constructor(
     }
 
     fun enterDemoMode() {
+        authExchangeJob?.cancel()
+        authExchangeJob = null
         viewModelScope.launch {
             clearLoginError()
             demoBackendStore.reset()
@@ -335,8 +339,11 @@ class AuthViewModel @Inject constructor(
     }
 
     fun handleAuthorizationResponse(intent: Intent) {
-        viewModelScope.launch {
+        if (demoModeManager.isDemoMode.value) return
+        authExchangeJob?.cancel()
+        authExchangeJob = viewModelScope.launch {
             val authState = authService.handleAuthorizationResponse(intent)
+            if (demoModeManager.isDemoMode.value) return@launch
             authStateManager.replace(authState)
             _authState.value = authState
             // Sequentially fetch user then roles to avoid backend race conditions and ensure user creation

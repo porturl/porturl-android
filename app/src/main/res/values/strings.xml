@@ -307,7 +307,7 @@
     <string name="demo_exit_button">Exit</string>
     <string name="demo_status_title">Demo Mode (Local)</string>
     <string name="demo_status_subtitle">Running offline with local sample data</string>
-    <string name="demo_status_description">All changes stay on this device and are cleared when you exit Demo Mode.</string>
+    <string name="demo_status_description">Demo apps, categories, users, and branding stay in memory and are cleared when you exit Demo Mode. Local appearance preferences remain saved on this device.</string>
     <string name="demo_reset_data_button">Reset Demo Data</string>
     <string name="demo_exit_mode_button">Exit Demo Mode</string>
     <string name="demo_data_reset_message">Demo data reset to defaults</string>
@@ -316,7 +316,7 @@
     <string name="demo_persona_admin">Admin</string>
     <string name="demo_persona_user">Standard User</string>
     <string name="settings_demo_title">Demo Mode</string>
-    <string name="settings_demo_description">You are exploring porturl with local sample data. Changes are stored only in memory.</string>
+    <string name="settings_demo_description">You are exploring porturl with local sample data. Changes to demo apps, categories, users, and branding are temporary, while appearance preferences remain saved on this device.</string>
     <string name="settings_demo_server_disabled">Backend configuration is disabled in Demo Mode. Exit Demo Mode to connect to your own self-hosted server.</string>
     <string name="settings_demo_vpn_disabled">VPN settings are disabled in Demo Mode and your saved VPN configuration is not modified.</string>
     <string name="settings_demo_telemetry_disabled">Telemetry is disabled in Demo Mode.</string>

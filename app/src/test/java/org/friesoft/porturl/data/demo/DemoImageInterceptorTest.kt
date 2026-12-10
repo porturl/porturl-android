@@ -93,12 +93,35 @@ class DemoImageInterceptorTest {
         val urls = listOf(
             "${DemoModeManager.DEMO_BACKEND_URL}/api/images/..%2Fsecret.txt",
             "${DemoModeManager.DEMO_BACKEND_URL}/api/images/missing.png",
+            "${DemoModeManager.DEMO_BACKEND_URL}/api/images/",
             "${DemoModeManager.DEMO_BACKEND_URL}/other/path"
         )
         urls.forEach { url ->
             val request = Request.Builder().url(url).build()
             client.newCall(request).execute().use { response ->
                 assertEquals("Expected 404 for $url", 404, response.code)
+            }
+        }
+    }
+
+    @Test
+    fun `guesses content types across image extensions`() {
+        val expected = mapOf(
+            "a.png" to "image/png",
+            "b.jpg" to "image/jpeg",
+            "c.jpeg" to "image/jpeg",
+            "d.webp" to "image/webp",
+            "e.gif" to "image/gif",
+            "f.bin" to "application/octet-stream"
+        )
+        val interceptor = DemoImageInterceptor(DemoImageStore()) { byteArrayOf(1, 2) }
+        val client = buildClient(interceptor)
+
+        expected.forEach { (name, mime) ->
+            val request = Request.Builder().url("${DemoModeManager.DEMO_BACKEND_URL}/api/images/$name").build()
+            client.newCall(request).execute().use { response ->
+                assertEquals(200, response.code)
+                assertEquals(mime, response.body.contentType()?.toString())
             }
         }
     }

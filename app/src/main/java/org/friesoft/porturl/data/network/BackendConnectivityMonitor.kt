@@ -727,6 +727,10 @@ class BackendConnectivityMonitor @Inject constructor(
         fallbackDetail: String? = _status.value.errorDetail,
         skipInitialBroadcast: Boolean = false
     ) {
+        if (demoModeManager.isDemoMode.value) {
+            applyDemoReachableStatus()
+            return
+        }
         val url = _status.value.backendUrl.ifBlank { settingsRepository.getBackendUrlBlocking() }
         val wasReachable = _status.value.state == ReachabilityState.REACHABLE
         val wasVpnActiveBeforeBroadcast = isVpnCurrentlyActive()
@@ -735,6 +739,11 @@ class BackendConnectivityMonitor @Inject constructor(
         val actionResult = if (skipInitialBroadcast) {
             VpnActionResult.Sent
         } else {
+            if (demoModeManager.isDemoMode.value) {
+                vpnActivatedSignal.set(null)
+                applyDemoReachableStatus()
+                return
+            }
             vpnController.activateTunnel(config)
         }
 
@@ -766,6 +775,11 @@ class BackendConnectivityMonitor @Inject constructor(
                     // running, the first broadcast can wake the process while its TunnelManager is
                     // still loading; if no VPN interface is active (or a transient signal dropped),
                     // reset the wait signal and send a follow-up idempotent broadcast once warm.
+                    if (demoModeManager.isDemoMode.value) {
+                        vpnActivatedSignal.set(null)
+                        applyDemoReachableStatus()
+                        return
+                    }
                     refreshNetworkSnapshot()
                     if (!isVpnCurrentlyActive()) {
                         Log.i(
@@ -773,6 +787,11 @@ class BackendConnectivityMonitor @Inject constructor(
                             "VPN interface not active after ${VPN_INITIAL_WAIT_MS}ms; sending follow-up broadcast to ${config.provider}"
                         )
                         signal = CompletableDeferred<Unit>().also { vpnActivatedSignal.set(it) }
+                        if (demoModeManager.isDemoMode.value) {
+                            vpnActivatedSignal.set(null)
+                            applyDemoReachableStatus()
+                            return
+                        }
                         vpnController.activateTunnel(config)
                         withTimeoutOrNull(VPN_RETRY_WAIT_MS) {
                             signal.await()
