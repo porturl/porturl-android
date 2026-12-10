@@ -32,6 +32,7 @@ import org.friesoft.porturl.data.repository.SettingsRepository
 import org.friesoft.porturl.ui.utils.isLocalNetworkPermissionGranted
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Named
@@ -74,11 +75,12 @@ class BackendConnectivityMonitor @Inject constructor(
 
     private val activeVpnNetworks = ConcurrentHashMap.newKeySet<Network>()
     private val isAppInForeground = AtomicBoolean(false)
-    private val currentVpnConfig = AtomicReference(VpnConfig())
+    private val currentVpnConfig = AtomicReference<VpnConfig?>(null)
     private val initialVpnConfigLoaded = CompletableDeferred<VpnConfig>()
     private val hasSeenInitialBackendUrl = AtomicBoolean(false)
     private val hasSeenInitialVpnConfig = AtomicBoolean(false)
-    private val isVpnOperationInFlight = AtomicBoolean(false)
+    private val activeVpnOperations = ConcurrentHashMap.newKeySet<Long>()
+    private val nextVpnOperationId = AtomicLong(0L)
     private val returnedFromVpnApp = AtomicBoolean(false)
     private val vpnActivatedSignal = AtomicReference<CompletableDeferred<Unit>?>(null)
 
@@ -100,6 +102,31 @@ class BackendConnectivityMonitor @Inject constructor(
         observeSettings()
     }
 
+    private fun isVpnOperationActive(): Boolean = activeVpnOperations.isNotEmpty()
+
+    private fun beginVpnOperation(): Long {
+        val id = nextVpnOperationId.incrementAndGet()
+        activeVpnOperations.add(id)
+        return id
+    }
+
+    private fun endVpnOperation(operationId: Long) {
+        activeVpnOperations.remove(operationId)
+    }
+
+    /**
+     * Runs [block] while holding an owned VPN-operation guard so DataStore updates committed
+     * inside [block] do not trigger competing auto-VPN probes before the manual action starts.
+     */
+    suspend fun <T> withVpnOperationGuard(block: suspend () -> T): T {
+        val guardId = beginVpnOperation()
+        return try {
+            block()
+        } finally {
+            endVpnOperation(guardId)
+        }
+    }
+
     private fun observeSettings() {
         scope.launch {
             settingsRepository.backendUrl
@@ -112,7 +139,7 @@ class BackendConnectivityMonitor @Inject constructor(
                         return@collect
                     }
                     lastAutoVpnAttemptMs = null
-                    if (isAppInForeground.get() && !isVpnOperationInFlight.get()) {
+                    if (isAppInForeground.get() && !isVpnOperationActive()) {
                         checkNow(allowAutoVpn = true, resetCooldown = true)
                     }
                 }
@@ -127,7 +154,7 @@ class BackendConnectivityMonitor @Inject constructor(
                     val isInitialEmission = !hasSeenInitialVpnConfig.getAndSet(true)
                     initialVpnConfigLoaded.complete(normalized)
 
-                    if (isVpnOperationInFlight.get()) {
+                    if (isVpnOperationActive()) {
                         return@collect
                     }
 
@@ -145,7 +172,7 @@ class BackendConnectivityMonitor @Inject constructor(
 
                     lastAutoVpnAttemptMs = null
                     val becameAutoEnabled = normalized.autoConnect && normalized.isConfigured &&
-                        (!previous.autoConnect || !previous.isConfigured || previous != normalized)
+                        (previous == null || !previous.autoConnect || !previous.isConfigured || previous != normalized)
                     if (becameAutoEnabled &&
                         isAppInForeground.get() &&
                         _status.value.state != ReachabilityState.REACHABLE &&
@@ -167,17 +194,20 @@ class BackendConnectivityMonitor @Inject constructor(
                     val previousHandle = lastDefaultNetworkHandle
                     val networkChanged = previousHandle != null && previousHandle != handle
                     lastDefaultNetworkHandle = handle
-                    val wasVpnActive = _status.value.isVpnActive
+                    val previousStatus = _status.value
+                    val wasVpnActive = previousStatus.isVpnActive
+                    val wasOffline = previousStatus.transport == NetworkTransport.NONE ||
+                        previousStatus.unreachableReason == UnreachableReason.NO_NETWORK
                     refreshNetworkSnapshot()
                     if (!wasVpnActive && _status.value.isVpnActive) {
                         evictConnectionPools()
                         vpnActivatedSignal.getAndSet(null)?.complete(Unit)
                     }
-                    if (networkChanged) {
+                    if (networkChanged || wasOffline) {
                         lastAutoVpnAttemptMs = null
                         evictConnectionPools()
                     }
-                    if (previousHandle != null && isAppInForeground.get() && !isVpnOperationInFlight.get()) {
+                    if ((previousHandle != null || wasOffline) && isAppInForeground.get() && !isVpnOperationActive()) {
                         scheduleDebouncedCheck(delayMs = 450L, allowAutoVpn = true)
                     }
                 }
@@ -201,7 +231,7 @@ class BackendConnectivityMonitor @Inject constructor(
                     if (previousTransport != transport && previousTransport != NetworkTransport.NONE) {
                         lastAutoVpnAttemptMs = null
                         evictConnectionPools()
-                        if (isAppInForeground.get() && !isVpnOperationInFlight.get()) {
+                        if (isAppInForeground.get() && !isVpnOperationActive()) {
                             scheduleDebouncedCheck(delayMs = 500L, allowAutoVpn = true)
                         }
                     }
@@ -211,7 +241,7 @@ class BackendConnectivityMonitor @Inject constructor(
                     refreshNetworkSnapshot()
                     lastAutoVpnAttemptMs = null
                     evictConnectionPools()
-                    if (isAppInForeground.get() && !isVpnOperationInFlight.get()) {
+                    if (isAppInForeground.get() && !isVpnOperationActive()) {
                         // If another transport (e.g. mobile data) is still active after losing Wi-Fi,
                         // allow auto-VPN; if completely offline, shouldAutoActivateVpn skips VPN.
                         scheduleDebouncedCheck(delayMs = 450L, allowAutoVpn = true)
@@ -236,7 +266,7 @@ class BackendConnectivityMonitor @Inject constructor(
                     _status.update { it.copy(isVpnActive = true) }
                     evictConnectionPools()
                     vpnActivatedSignal.getAndSet(null)?.complete(Unit)
-                    if (wasEmpty && isAppInForeground.get() && !isVpnOperationInFlight.get()) {
+                    if (wasEmpty && isAppInForeground.get() && !isVpnOperationActive()) {
                         scheduleDebouncedCheck(delayMs = VPN_SETTLE_DELAY_MS, allowAutoVpn = false)
                     }
                 }
@@ -246,7 +276,7 @@ class BackendConnectivityMonitor @Inject constructor(
                     val stillActive = activeVpnNetworks.isNotEmpty() || isDefaultNetworkVpn()
                     _status.update { it.copy(isVpnActive = stillActive) }
                     evictConnectionPools()
-                    if (isAppInForeground.get() && !isVpnOperationInFlight.get()) {
+                    if (isAppInForeground.get() && !isVpnOperationActive()) {
                         // Do not auto-reactivate VPN if user manually turned it off
                         scheduleDebouncedCheck(delayMs = 500L, allowAutoVpn = false)
                     }
@@ -272,7 +302,7 @@ class BackendConnectivityMonitor @Inject constructor(
             ) {
                 lastAutoVpnAttemptMs = null
             }
-            if (!isVpnOperationInFlight.get()) {
+            if (!isVpnOperationActive()) {
                 checkNow(allowAutoVpn = true, resetCooldown = false)
             }
         }
@@ -301,12 +331,12 @@ class BackendConnectivityMonitor @Inject constructor(
             newEnv.isWireGuardBatteryUnrestricted == true
         if (wireGuardPermissionJustGranted || wireGuardBatteryJustUnrestricted) {
             lastAutoVpnAttemptMs = null
-            val config = currentVpnConfig.get()
+            val config = currentVpnConfig.get() ?: return
             if (isAppInForeground.get() &&
                 config.autoConnect &&
                 config.isConfigured &&
                 _status.value.state != ReachabilityState.REACHABLE &&
-                !isVpnOperationInFlight.get() &&
+                !isVpnOperationActive() &&
                 !_status.value.isVpnActive
             ) {
                 checkNow(allowAutoVpn = true, resetCooldown = true)
@@ -324,7 +354,7 @@ class BackendConnectivityMonitor @Inject constructor(
             normalized.isConfigured &&
             isAppInForeground.get() &&
             _status.value.state != ReachabilityState.REACHABLE &&
-            !isVpnOperationInFlight.get() &&
+            !isVpnOperationActive() &&
             !_status.value.isVpnActive
         ) {
             checkNow(allowAutoVpn = true, resetCooldown = true)
@@ -354,7 +384,7 @@ class BackendConnectivityMonitor @Inject constructor(
     fun activateVpnManually(overrideConfig: VpnConfig? = null) {
         synchronized(probeLock) {
             probeJob?.cancel()
-            isVpnOperationInFlight.set(true)
+            val opId = beginVpnOperation()
             probeJob = scope.launch {
                 try {
                     val config = (overrideConfig ?: awaitVpnConfig()).normalized()
@@ -362,7 +392,7 @@ class BackendConnectivityMonitor @Inject constructor(
                     initialVpnConfigLoaded.complete(config)
                     activateVpnAndAwaitProbe(config, isAutomatic = false)
                 } finally {
-                    isVpnOperationInFlight.set(false)
+                    endVpnOperation(opId)
                 }
             }
         }
@@ -375,20 +405,21 @@ class BackendConnectivityMonitor @Inject constructor(
      */
     fun openVpnAppAndConnect(provider: VpnProvider, overrideConfig: VpnConfig? = null): Boolean {
         markOpeningVpnApp()
+        val wasVpnActiveBeforeLaunch = isVpnCurrentlyActive()
         val launched = vpnController.openVpnApp(provider)
         if (!launched) return false
 
         synchronized(probeLock) {
             probeJob?.cancel()
-            isVpnOperationInFlight.set(true)
+            val opId = beginVpnOperation()
             probeJob = scope.launch {
                 try {
                     val config = (overrideConfig ?: awaitVpnConfig()).normalized()
                     if (config.provider != provider || !config.isConfigured) {
                         return@launch
                     }
-                    val signal = CompletableDeferred<Unit>()
-                    vpnActivatedSignal.set(signal)
+                    val wakeSignal = CompletableDeferred<Unit>()
+                    vpnActivatedSignal.set(wakeSignal)
                     val tunnelLabel = config.tunnelName.ifBlank { null }
                     _status.update {
                         it.copy(
@@ -397,15 +428,22 @@ class BackendConnectivityMonitor @Inject constructor(
                         )
                     }
                     withTimeoutOrNull(VPN_APP_WAKE_DELAY_MS) {
-                        signal.await()
+                        wakeSignal.await()
                     }
+                    // Treat wakeSignal only as a wake-up notification and recheck live VPN state.
+                    // Skip the initial broadcast only if no VPN was active before launch, one came up
+                    // during the wake delay, and the interface is still active right now.
+                    refreshNetworkSnapshot()
+                    val connectedDuringWake = !wasVpnActiveBeforeLaunch &&
+                        wakeSignal.isCompleted &&
+                        isVpnCurrentlyActive()
                     activateVpnAndAwaitProbe(
                         config = config,
                         isAutomatic = false,
-                        existingSignal = signal
+                        skipInitialBroadcast = connectedDuringWake
                     )
                 } finally {
-                    isVpnOperationInFlight.set(false)
+                    endVpnOperation(opId)
                 }
             }
         }
@@ -415,7 +453,7 @@ class BackendConnectivityMonitor @Inject constructor(
     fun deactivateVpnManually(overrideConfig: VpnConfig? = null) {
         synchronized(probeLock) {
             probeJob?.cancel()
-            isVpnOperationInFlight.set(true)
+            val opId = beginVpnOperation()
             probeJob = scope.launch {
                 try {
                     val config = (overrideConfig ?: awaitVpnConfig()).normalized()
@@ -447,7 +485,7 @@ class BackendConnectivityMonitor @Inject constructor(
                         }
                     }
                 } finally {
-                    isVpnOperationInFlight.set(false)
+                    endVpnOperation(opId)
                 }
             }
         }
@@ -466,18 +504,14 @@ class BackendConnectivityMonitor @Inject constructor(
     }
 
     private suspend fun awaitVpnConfig(): VpnConfig {
-        if (initialVpnConfigLoaded.isCompleted) {
-            return currentVpnConfig.get()
-        }
+        currentVpnConfig.get()?.let { return it }
         val loaded = withTimeoutOrNull(VPN_CONFIG_LOAD_TIMEOUT_MS) {
             initialVpnConfigLoaded.await()
         } ?: runCatching { settingsRepository.vpnConfig.first().normalized() }
-            .getOrDefault(currentVpnConfig.get())
-        if (!hasSeenInitialVpnConfig.get()) {
-            currentVpnConfig.compareAndSet(VpnConfig(), loaded)
-        }
+            .getOrDefault(VpnConfig())
+        currentVpnConfig.compareAndSet(null, loaded)
         initialVpnConfigLoaded.complete(loaded)
-        return currentVpnConfig.get()
+        return currentVpnConfig.get() ?: loaded
     }
 
     private suspend fun runProbe(allowAutoVpn: Boolean) {
@@ -559,7 +593,7 @@ class BackendConnectivityMonitor @Inject constructor(
                     )
                 ) {
                     lastAutoVpnAttemptMs = now
-                    isVpnOperationInFlight.set(true)
+                    val opId = beginVpnOperation()
                     try {
                         activateVpnAndAwaitProbe(
                             config = vpnConfig,
@@ -568,7 +602,7 @@ class BackendConnectivityMonitor @Inject constructor(
                             fallbackDetail = result.detail
                         )
                     } finally {
-                        isVpnOperationInFlight.set(false)
+                        endVpnOperation(opId)
                     }
                 } else {
                     _status.update {
@@ -590,14 +624,14 @@ class BackendConnectivityMonitor @Inject constructor(
         isAutomatic: Boolean,
         fallbackReason: UnreachableReason = _status.value.unreachableReason,
         fallbackDetail: String? = _status.value.errorDetail,
-        existingSignal: CompletableDeferred<Unit>? = null
+        skipInitialBroadcast: Boolean = false
     ) {
         val url = _status.value.backendUrl.ifBlank { settingsRepository.getBackendUrlBlocking() }
         val wasReachable = _status.value.state == ReachabilityState.REACHABLE
-        val signal = existingSignal ?: CompletableDeferred<Unit>().also { vpnActivatedSignal.set(it) }
+        val wasVpnActiveBeforeBroadcast = isVpnCurrentlyActive()
+        var signal = CompletableDeferred<Unit>().also { vpnActivatedSignal.set(it) }
 
-        val alreadyUp = signal.isCompleted || isVpnCurrentlyActive()
-        val actionResult = if (alreadyUp) {
+        val actionResult = if (skipInitialBroadcast) {
             VpnActionResult.Sent
         } else {
             vpnController.activateTunnel(config)
@@ -618,24 +652,30 @@ class BackendConnectivityMonitor @Inject constructor(
                     )
                 }
 
-                // Stage 1: Wait for the VPN interface to come up after the initial broadcast.
-                if (!isVpnCurrentlyActive() && !signal.isCompleted) {
-                    withTimeoutOrNull(VPN_INITIAL_WAIT_MS) {
-                        signal.await()
+                if (!skipInitialBroadcast) {
+                    // Stage 1: Wait for a new VPN interface event (works both when starting from
+                    // scratch and when switching from another active tunnel).
+                    if (!signal.isCompleted && (wasVpnActiveBeforeBroadcast || !isVpnCurrentlyActive())) {
+                        withTimeoutOrNull(VPN_INITIAL_WAIT_MS) {
+                            signal.await()
+                        }
                     }
-                }
 
-                // Stage 2: Cold-start follow-up broadcast. When the VPN app process wasn't running,
-                // the first broadcast can wake the process while its TunnelManager is still loading;
-                // sending an idempotent follow-up broadcast once warm significantly improves reliability.
-                if (!isVpnCurrentlyActive() && !signal.isCompleted) {
-                    Log.i(
-                        TAG,
-                        "VPN interface not active after ${VPN_INITIAL_WAIT_MS}ms; sending follow-up broadcast to ${config.provider}"
-                    )
-                    vpnController.activateTunnel(config)
-                    withTimeoutOrNull(VPN_RETRY_WAIT_MS) {
-                        signal.await()
+                    // Stage 2: Cold-start follow-up broadcast. When the VPN app process wasn't
+                    // running, the first broadcast can wake the process while its TunnelManager is
+                    // still loading; if no VPN interface is active (or a transient signal dropped),
+                    // reset the wait signal and send a follow-up idempotent broadcast once warm.
+                    refreshNetworkSnapshot()
+                    if (!isVpnCurrentlyActive()) {
+                        Log.i(
+                            TAG,
+                            "VPN interface not active after ${VPN_INITIAL_WAIT_MS}ms; sending follow-up broadcast to ${config.provider}"
+                        )
+                        signal = CompletableDeferred<Unit>().also { vpnActivatedSignal.set(it) }
+                        vpnController.activateTunnel(config)
+                        withTimeoutOrNull(VPN_RETRY_WAIT_MS) {
+                            signal.await()
+                        }
                     }
                 }
 

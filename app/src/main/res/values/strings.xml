@@ -258,7 +258,7 @@
     <string name="backend_status_vpn_permission_missing">Permission to control WireGuard tunnels is not granted.</string>
     <string name="backend_status_vpn_app_not_installed">%s is not installed on this device.</string>
     <string name="backend_status_vpn_did_not_connect">Triggered %s, but no VPN tunnel came up. Verify remote control is enabled, the tunnel name/key match, and battery usage is Unrestricted.</string>
-    <string name="backend_status_vpn_battery_restricted">%1$s did not start in the background. Android blocks background VPN startup while battery optimization is enabled — set %1$s battery usage to Unrestricted, or open it to connect.</string>
+    <string name="backend_status_vpn_battery_restricted">%1$s did not start a VPN tunnel. Battery optimization may be blocking background startup — set %1$s battery usage to Unrestricted, verify remote control and tunnel name/key, or open it to connect.</string>
     <string name="backend_status_vpn_active_but_unreachable">%s tunnel is active, but the backend is still unreachable. Check your backend URL, tunnel AllowedIPs, or DNS settings.</string>
     <string name="backend_status_vpn_failed">VPN trigger failed: %s</string>
 

@@ -423,15 +423,19 @@ class SettingsViewModel @Inject constructor(
 
     fun testVpnConnect(config: VpnConfig) {
         viewModelScope.launch {
-            connectivityMonitor.activateVpnManually(config)
-            settingsRepository.saveVpnConfig(config)
+            connectivityMonitor.withVpnOperationGuard {
+                settingsRepository.saveVpnConfig(config)
+                connectivityMonitor.activateVpnManually(config)
+            }
         }
     }
 
     fun testVpnDisconnect(config: VpnConfig) {
         viewModelScope.launch {
-            connectivityMonitor.deactivateVpnManually(config)
-            settingsRepository.saveVpnConfig(config)
+            connectivityMonitor.withVpnOperationGuard {
+                settingsRepository.saveVpnConfig(config)
+                connectivityMonitor.deactivateVpnManually(config)
+            }
         }
     }
 
@@ -446,8 +450,10 @@ class SettingsViewModel @Inject constructor(
 
     fun openVpnAppAndConnect(provider: VpnProvider, config: VpnConfig) {
         viewModelScope.launch {
-            connectivityMonitor.openVpnAppAndConnect(provider, config)
-            settingsRepository.saveVpnConfig(config)
+            connectivityMonitor.withVpnOperationGuard {
+                settingsRepository.saveVpnConfig(config)
+                connectivityMonitor.openVpnAppAndConnect(provider, config)
+            }
         }
     }
 
