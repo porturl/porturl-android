@@ -153,6 +153,7 @@ fun ApplicationListRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isAuthenticated by authViewModel.isAuthenticated.collectAsStateWithLifecycle()
+    val isRestoringSession by authViewModel.isRestoringSession.collectAsStateWithLifecycle()
     val isAdmin by authViewModel.isAdmin.collectAsStateWithLifecycle()
     val shouldRefresh by sharedViewModel.shouldRefreshAppList.collectAsStateWithLifecycle()
     val userPreferences by settingsViewModel.userPreferences.collectAsStateWithLifecycle()
@@ -167,12 +168,12 @@ fun ApplicationListRoute(
         viewModel.onSearchQueryChanged(searchQuery)
     }
 
-    LaunchedEffect(isAuthenticated, currentUser) {
+    LaunchedEffect(isAuthenticated, isRestoringSession, currentUser) {
         if (isAuthenticated) {
             if (currentUser != null) {
                 viewModel.refreshData()
             }
-        } else {
+        } else if (!isRestoringSession) {
             viewModel.clearData()
             navigator.navigate(Routes.Login)
         }

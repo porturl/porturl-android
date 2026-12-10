@@ -54,6 +54,7 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
     val isDemoMode by authViewModel.isDemoMode.collectAsStateWithLifecycle()
     val demoPersona by authViewModel.demoPersona.collectAsStateWithLifecycle()
     val demoDataRevision by authViewModel.demoDataRevision.collectAsStateWithLifecycle()
+    val isRestoringSession by authViewModel.isRestoringSession.collectAsStateWithLifecycle()
 
     val showSessionExpiredDialog by authViewModel.showSessionExpiredDialog.collectAsStateWithLifecycle()
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
@@ -145,27 +146,20 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
             connectivityViewModel.backendRecoveredEvents.collect {
                 authViewModel.onBackendRecovered()
                 settingsViewModel.refreshBackendInfo()
-                if (isAuthenticated) {
+                if (authViewModel.isAuthenticated.value) {
                     sharedViewModel.triggerRefreshAppList()
                 }
             }
         }
 
-        // Initial Auth Check and Redirection
-        LaunchedEffect(Unit) {
-            if (!isAuthenticated) {
-                navigator.navigate(Routes.Login)
-            }
-        }
-
-        // Continuous Auth Check
-        LaunchedEffect(isAuthenticated) {
-            if (!isAuthenticated) {
-                 val currentRoute = navigationState.topLevelRoute
-                 if (currentRoute != Routes.Login) {
-                     navigationState.clearAllBackStacks()
-                     navigator.navigate(Routes.Login)
-                 }
+        // Initial & continuous Auth Check (waits for Tier 2 restore attempt before redirecting to Login)
+        LaunchedEffect(isAuthenticated, isRestoringSession) {
+            if (!isRestoringSession && !isAuthenticated) {
+                val currentRoute = navigationState.topLevelRoute
+                if (currentRoute != Routes.Login) {
+                    navigationState.clearAllBackStacks()
+                    navigator.navigate(Routes.Login)
+                }
             }
         }
 
