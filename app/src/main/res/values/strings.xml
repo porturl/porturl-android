@@ -257,7 +257,9 @@
     <string name="backend_status_vpn_primary_tunnel">primary tunnel</string>
     <string name="backend_status_vpn_permission_missing">Permission to control WireGuard tunnels is not granted.</string>
     <string name="backend_status_vpn_app_not_installed">%s is not installed on this device.</string>
-    <string name="backend_status_vpn_did_not_connect">Triggered %s, but the backend is still unreachable. Verify remote control is enabled and the tunnel name/key match.</string>
+    <string name="backend_status_vpn_did_not_connect">Triggered %s, but no VPN tunnel came up. Verify remote control is enabled, the tunnel name/key match, and battery usage is Unrestricted.</string>
+    <string name="backend_status_vpn_battery_restricted">%1$s did not start in the background. Android blocks background VPN startup while battery optimization is enabled — set %1$s battery usage to Unrestricted, or open it to connect.</string>
+    <string name="backend_status_vpn_active_but_unreachable">%s tunnel is active, but the backend is still unreachable. Check your backend URL, tunnel AllowedIPs, or DNS settings.</string>
     <string name="backend_status_vpn_failed">VPN trigger failed: %s</string>
 
     <!-- VPN / WireGuard Settings -->
@@ -280,11 +282,17 @@
     <string name="settings_vpn_wireguard_permission_granted">WireGuard tunnel control permission granted.</string>
     <string name="settings_vpn_wireguard_permission_missing">PortUrl needs permission to control WireGuard tunnels.</string>
     <string name="settings_vpn_wireguard_permission_button">Grant Permission</string>
+    <string name="settings_vpn_wireguard_battery_unrestricted">WireGuard battery usage is Unrestricted (background activation allowed).</string>
+    <string name="settings_vpn_wireguard_battery_restricted">WireGuard battery optimization is active. Set WireGuard → App battery usage → Unrestricted so PortUrl can start tunnels without opening WireGuard first.</string>
+    <string name="settings_vpn_wg_tunnel_battery_restricted">WG Tunnel battery optimization is active. Setting Battery → Unrestricted improves background reliability.</string>
+    <string name="settings_vpn_battery_settings_button">Battery Settings</string>
     <string name="settings_vpn_open_app_settings">App Settings</string>
     <string name="settings_vpn_wireguard_remote_hint">Also enable \"Allow remote control apps\" in WireGuard → Settings → Advanced.</string>
     <string name="settings_vpn_wg_tunnel_remote_hint">Enable \"Remote App Control\" in WG Tunnel settings and copy the generated key above.</string>
     <string name="settings_vpn_open_wireguard">Open WireGuard</string>
+    <string name="settings_vpn_open_wireguard_and_connect">Open WireGuard &amp; Connect</string>
     <string name="settings_vpn_open_wg_tunnel">Open WG Tunnel</string>
+    <string name="settings_vpn_open_wg_tunnel_and_connect">Open WG Tunnel &amp; Connect</string>
     <string name="settings_vpn_save_button">Save VPN Settings</string>
     <string name="settings_vpn_saved_message">VPN settings saved</string>
     <string name="settings_vpn_test_connect">Test Connect</string>

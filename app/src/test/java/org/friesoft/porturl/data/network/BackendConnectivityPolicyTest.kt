@@ -150,4 +150,38 @@ class BackendConnectivityPolicyTest {
         val wrapped = IOException("wrapper", UnknownHostException("inner"))
         assertEquals(UnreachableReason.DNS_FAILED, classifyProbeException(wrapped).first)
     }
+
+    @Test
+    fun `shouldResetAutoVpnCooldownOnForeground resets immediately after VPN app switch or failure`() {
+        assertTrue(
+            shouldResetAutoVpnCooldownOnForeground(
+                backgroundedDurationMs = 1_000L,
+                previousVpnMessage = null,
+                returnedFromVpnApp = true
+            )
+        )
+        assertTrue(
+            shouldResetAutoVpnCooldownOnForeground(
+                backgroundedDurationMs = 1_500L,
+                previousVpnMessage = VpnStatusMessage.VpnDidNotConnect(VpnProvider.WIREGUARD),
+                returnedFromVpnApp = false
+            )
+        )
+        assertFalse(
+            shouldResetAutoVpnCooldownOnForeground(
+                backgroundedDurationMs = 2_000L,
+                previousVpnMessage = null,
+                returnedFromVpnApp = false,
+                foregroundResetThresholdMs = 10_000L
+            )
+        )
+        assertTrue(
+            shouldResetAutoVpnCooldownOnForeground(
+                backgroundedDurationMs = 10_000L,
+                previousVpnMessage = null,
+                returnedFromVpnApp = false,
+                foregroundResetThresholdMs = 10_000L
+            )
+        )
+    }
 }

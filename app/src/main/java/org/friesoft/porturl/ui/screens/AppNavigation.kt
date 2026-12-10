@@ -171,6 +171,8 @@ fun AppNavigation(isolatedAuthManager: IsolatedAuthManager) {
                 onDisconnectVpn = { connectivityViewModel.deactivateVpn() },
                 onOpenSettings = { navigator.navigate(Routes.Settings) },
                 onOpenVpnApp = { provider -> connectivityViewModel.openVpnApp(provider) },
+                onOpenVpnAppAndConnect = { provider -> connectivityViewModel.openVpnAppAndConnect(provider) },
+                onOpenVpnAppSettings = { provider -> connectivityViewModel.openVpnAppSettings(provider) },
                 onOpenAppSettings = { connectivityViewModel.openAppPermissionSettings() },
                 onRefreshEnvironment = { connectivityViewModel.refreshVpnEnvironment() },
                 onLocalNetworkPermissionGranted = {

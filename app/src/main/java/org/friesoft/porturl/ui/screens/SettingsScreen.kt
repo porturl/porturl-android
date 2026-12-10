@@ -114,6 +114,7 @@ fun SettingsScreen(
     val userPreferences by viewModel.userPreferences.collectAsStateWithLifecycle()
     val vpnConfig by viewModel.vpnConfig.collectAsStateWithLifecycle()
     val vpnEnvironment by viewModel.vpnEnvironment.collectAsStateWithLifecycle()
+    val backendStatus by viewModel.backendStatus.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val validationState by viewModel.validationState.collectAsStateWithLifecycle()
     val settingsState by viewModel.settingState.collectAsStateWithLifecycle()
@@ -279,11 +280,16 @@ fun SettingsScreen(
                             VpnSettings(
                                 vpnConfig = vpnConfig,
                                 vpnEnvironment = vpnEnvironment,
+                                backendStatus = backendStatus,
                                 onSaveVpnConfig = { viewModel.saveVpnConfig(it) },
                                 onTestConnect = { viewModel.testVpnConnect(it) },
                                 onTestDisconnect = { viewModel.testVpnDisconnect(it) },
                                 onRefreshEnvironment = { viewModel.refreshVpnEnvironment() },
                                 onOpenVpnApp = { viewModel.openVpnApp(it) },
+                                onOpenVpnAppAndConnect = { provider, config ->
+                                    viewModel.openVpnAppAndConnect(provider, config)
+                                },
+                                onOpenVpnAppSettings = { viewModel.openVpnAppSettings(it) },
                                 onOpenAppSettings = { viewModel.openAppPermissionSettings() }
                             )
                         }
@@ -1035,15 +1041,19 @@ private fun AdminOperations(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VpnSettings(
     vpnConfig: VpnConfig,
     vpnEnvironment: VpnEnvironmentStatus,
+    backendStatus: org.friesoft.porturl.data.network.BackendStatus,
     onSaveVpnConfig: (VpnConfig) -> Unit,
     onTestConnect: (VpnConfig) -> Unit,
     onTestDisconnect: (VpnConfig) -> Unit,
     onRefreshEnvironment: () -> Unit,
     onOpenVpnApp: (VpnProvider) -> Unit,
+    onOpenVpnAppAndConnect: (VpnProvider, VpnConfig) -> Unit,
+    onOpenVpnAppSettings: (VpnProvider) -> Unit,
     onOpenAppSettings: () -> Unit
 ) {
     var provider by remember(vpnConfig) { mutableStateOf(vpnConfig.provider) }
@@ -1129,15 +1139,17 @@ private fun VpnSettings(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // WireGuard permission status & action
+                // WireGuard permission & battery optimization status
+                val wireGuardNeedsAttention = !vpnEnvironment.isWireGuardPermissionGranted ||
+                    vpnEnvironment.isWireGuardBatteryUnrestricted == false
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (vpnEnvironment.isWireGuardPermissionGranted) {
-                            MaterialTheme.colorScheme.secondaryContainer
-                        } else {
+                        containerColor = if (wireGuardNeedsAttention) {
                             MaterialTheme.colorScheme.tertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
                         }
                     )
                 ) {
@@ -1159,7 +1171,7 @@ private fun VpnSettings(
                             fontWeight = FontWeight.Medium
                         )
                         if (!vpnEnvironment.isWireGuardPermissionGranted) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 if (vpnEnvironment.isWireGuardPermissionDefined) {
                                     TextButton(
                                         onClick = {
@@ -1176,14 +1188,36 @@ private fun VpnSettings(
                                 }
                             }
                         }
+                        if (vpnEnvironment.isWireGuardInstalled) {
+                            when (vpnEnvironment.isWireGuardBatteryUnrestricted) {
+                                true -> Text(
+                                    text = stringResource(id = R.string.settings_vpn_wireguard_battery_unrestricted),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                false -> Text(
+                                    text = stringResource(id = R.string.settings_vpn_wireguard_battery_restricted),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                null -> Unit
+                            }
+                        }
                         Text(
                             text = stringResource(id = R.string.settings_vpn_wireguard_remote_hint),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (vpnEnvironment.isWireGuardInstalled) {
-                            TextButton(onClick = { onOpenVpnApp(VpnProvider.WIREGUARD) }) {
-                                Text(stringResource(id = R.string.settings_vpn_open_wireguard))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (vpnEnvironment.isWireGuardBatteryUnrestricted != true) {
+                                    TextButton(onClick = { onOpenVpnAppSettings(VpnProvider.WIREGUARD) }) {
+                                        Text(stringResource(id = R.string.settings_vpn_battery_settings_button))
+                                    }
+                                }
+                                TextButton(onClick = { onOpenVpnApp(VpnProvider.WIREGUARD) }) {
+                                    Text(stringResource(id = R.string.settings_vpn_open_wireguard))
+                                }
                             }
                         }
                     }
@@ -1234,27 +1268,52 @@ private fun VpnSettings(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                val wgTunnelBatteryRestricted = vpnEnvironment.isWgTunnelInstalled &&
+                    vpnEnvironment.isWgTunnelBatteryUnrestricted == false
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                        containerColor = if (wgTunnelBatteryRestricted) {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        }
                     )
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
                             text = stringResource(id = R.string.settings_vpn_wg_tunnel_remote_hint),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                            color = if (wgTunnelBatteryRestricted) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            }
                         )
+                        if (wgTunnelBatteryRestricted) {
+                            Text(
+                                text = stringResource(id = R.string.settings_vpn_wg_tunnel_battery_restricted),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        }
                         if (vpnEnvironment.isWgTunnelInstalled) {
-                            TextButton(onClick = { onOpenVpnApp(VpnProvider.WG_TUNNEL) }) {
-                                Text(stringResource(id = R.string.settings_vpn_open_wg_tunnel))
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (wgTunnelBatteryRestricted) {
+                                    TextButton(onClick = { onOpenVpnAppSettings(VpnProvider.WG_TUNNEL) }) {
+                                        Text(stringResource(id = R.string.settings_vpn_battery_settings_button))
+                                    }
+                                }
+                                TextButton(onClick = { onOpenVpnApp(VpnProvider.WG_TUNNEL) }) {
+                                    Text(stringResource(id = R.string.settings_vpn_open_wg_tunnel))
+                                }
                             }
                         }
                     }
@@ -1303,15 +1362,23 @@ private fun VpnSettings(
             }
 
             Spacer(modifier = Modifier.height(8.dp))
+            val isActivatingVpn = backendStatus.state == org.friesoft.porturl.data.network.ReachabilityState.ACTIVATING_VPN
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 OutlinedButton(
                     onClick = { onTestConnect(draftConfig) },
-                    enabled = draftConfig.isConfigured,
+                    enabled = draftConfig.isConfigured && !isActivatingVpn,
                     modifier = Modifier.weight(1f)
                 ) {
+                    if (isActivatingVpn) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(6.dp))
+                    }
                     Text(
                         text = stringResource(id = R.string.settings_vpn_test_connect),
                         maxLines = 1,
@@ -1320,7 +1387,7 @@ private fun VpnSettings(
                 }
                 OutlinedButton(
                     onClick = { onTestDisconnect(draftConfig) },
-                    enabled = draftConfig.isConfigured,
+                    enabled = draftConfig.isConfigured && !isActivatingVpn,
                     modifier = Modifier.weight(1f)
                 ) {
                     Text(
@@ -1328,6 +1395,70 @@ private fun VpnSettings(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+            }
+
+            val didNotConnect = backendStatus.vpnMessage as? org.friesoft.porturl.data.network.VpnStatusMessage.VpnDidNotConnect
+            if (didNotConnect != null && didNotConnect.provider == provider) {
+                Spacer(modifier = Modifier.height(8.dp))
+                val providerName = stringResource(
+                    id = if (provider == VpnProvider.WIREGUARD) {
+                        R.string.settings_vpn_provider_wireguard
+                    } else {
+                        R.string.settings_vpn_provider_wg_tunnel
+                    }
+                )
+                val statusText = when {
+                    didNotConnect.vpnInterfaceActive -> stringResource(
+                        R.string.backend_status_vpn_active_but_unreachable,
+                        providerName
+                    )
+                    didNotConnect.isBatteryOptimized || vpnEnvironment.isBatteryOptimized(provider) -> stringResource(
+                        R.string.backend_status_vpn_battery_restricted,
+                        providerName
+                    )
+                    else -> stringResource(
+                        R.string.backend_status_vpn_did_not_connect,
+                        providerName
+                    )
+                }
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = statusText,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (!didNotConnect.vpnInterfaceActive) {
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { onOpenVpnAppAndConnect(provider, draftConfig) }) {
+                                    Text(
+                                        stringResource(
+                                            id = if (provider == VpnProvider.WIREGUARD) {
+                                                R.string.settings_vpn_open_wireguard_and_connect
+                                            } else {
+                                                R.string.settings_vpn_open_wg_tunnel_and_connect
+                                            }
+                                        )
+                                    )
+                                }
+                                TextButton(onClick = { onOpenVpnAppSettings(provider) }) {
+                                    Text(stringResource(id = R.string.settings_vpn_battery_settings_button))
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

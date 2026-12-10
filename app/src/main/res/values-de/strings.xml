@@ -257,7 +257,9 @@
     <string name="backend_status_vpn_primary_tunnel">Primärer Tunnel</string>
     <string name="backend_status_vpn_permission_missing">Berechtigung zur Steuerung von WireGuard-Tunneln wurde nicht erteilt.</string>
     <string name="backend_status_vpn_app_not_installed">%s ist auf diesem Gerät nicht installiert.</string>
-    <string name="backend_status_vpn_did_not_connect">%s wurde ausgelöst, das Backend ist jedoch weiterhin nicht erreichbar. Prüfen Sie die Fernsteuerungseinstellung sowie Tunnelname und Schlüssel.</string>
+    <string name="backend_status_vpn_did_not_connect">%s wurde ausgelöst, es wurde jedoch kein VPN-Tunnel gestartet. Prüfen Sie Fernsteuerung, Tunnelname/Schlüssel und uneingeschränkte Akkunutzung.</string>
+    <string name="backend_status_vpn_battery_restricted">%1$s konnte im Hintergrund nicht gestartet werden. Android blockiert VPN-Starts bei aktiver Akkuoptimierung – stellen Sie die Akkunutzung von %1$s auf „Uneingeschränkt“ oder öffnen Sie die App zum Verbinden.</string>
+    <string name="backend_status_vpn_active_but_unreachable">%s-Tunnel ist aktiv, das Backend ist jedoch weiterhin nicht erreichbar. Prüfen Sie Backend-URL, AllowedIPs oder DNS-Einstellungen.</string>
     <string name="backend_status_vpn_failed">VPN-Aktivierung fehlgeschlagen: %s</string>
 
     <!-- VPN / WireGuard Settings -->
@@ -280,11 +282,17 @@
     <string name="settings_vpn_wireguard_permission_granted">Berechtigung zur Steuerung von WireGuard-Tunneln erteilt.</string>
     <string name="settings_vpn_wireguard_permission_missing">PortUrl benötigt die Berechtigung zur Steuerung von WireGuard-Tunneln.</string>
     <string name="settings_vpn_wireguard_permission_button">Berechtigung erteilen</string>
+    <string name="settings_vpn_wireguard_battery_unrestricted">WireGuard-Akkunutzung ist uneingeschränkt (Hintergrundstart erlaubt).</string>
+    <string name="settings_vpn_wireguard_battery_restricted">WireGuard-Akkuoptimierung ist aktiv. Stellen Sie unter WireGuard → App-Akkunutzung → Uneingeschränkt ein, damit PortUrl Tunnel ohne vorheriges Öffnen von WireGuard starten kann.</string>
+    <string name="settings_vpn_wg_tunnel_battery_restricted">WG-Tunnel-Akkuoptimierung ist aktiv. „Uneingeschränkt“ in den Akkueinstellungen verbessert die Zuverlässigkeit im Hintergrund.</string>
+    <string name="settings_vpn_battery_settings_button">Akku-Einstellungen</string>
     <string name="settings_vpn_open_app_settings">App-Einstellungen</string>
     <string name="settings_vpn_wireguard_remote_hint">Aktivieren Sie außerdem „Fernsteuerungs-Apps zulassen“ in WireGuard → Einstellungen → Erweitert.</string>
     <string name="settings_vpn_wg_tunnel_remote_hint">Aktivieren Sie „Remote App Control“ in den WG-Tunnel-Einstellungen und fügen Sie den Schlüssel oben ein.</string>
     <string name="settings_vpn_open_wireguard">WireGuard öffnen</string>
+    <string name="settings_vpn_open_wireguard_and_connect">WireGuard öffnen &amp; verbinden</string>
     <string name="settings_vpn_open_wg_tunnel">WG Tunnel öffnen</string>
+    <string name="settings_vpn_open_wg_tunnel_and_connect">WG Tunnel öffnen &amp; verbinden</string>
     <string name="settings_vpn_save_button">VPN-Einstellungen speichern</string>
     <string name="settings_vpn_saved_message">VPN-Einstellungen gespeichert</string>
     <string name="settings_vpn_test_connect">Verbindung testen</string>
