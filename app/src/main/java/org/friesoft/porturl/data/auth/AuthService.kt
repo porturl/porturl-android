@@ -5,7 +5,9 @@ import android.content.Intent
 import androidx.activity.result.ActivityResultLauncher
 import androidx.core.net.toUri
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import net.openid.appauth.AppAuthConfiguration
 import net.openid.appauth.AuthorizationRequest
 import net.openid.appauth.AuthorizationResponse
@@ -20,6 +22,7 @@ import net.openid.appauth.connectivity.ConnectionBuilder
 import org.friesoft.porturl.data.demo.DemoModeManager
 import org.friesoft.porturl.data.repository.ConfigRepository
 import javax.inject.Inject
+import javax.inject.Named
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -36,7 +39,8 @@ class AuthService @Inject constructor(
     private val restoredSessionRefresher: RestoredSessionRefresher,
     private val appAuthConfiguration: AppAuthConfiguration,
     private val connectionBuilder: ConnectionBuilder,
-    private val demoModeManager: DemoModeManager
+    private val demoModeManager: DemoModeManager,
+    @param:Named("io_dispatcher") private val ioDispatcher: CoroutineDispatcher
 ) {
     private val authService = AuthorizationService(context, appAuthConfiguration)
 
@@ -131,11 +135,16 @@ class AuthService @Inject constructor(
 
         val state = authStateManager.current
         if (!state.isAuthorized && authStateManager.currentRestoredSession != null) {
-            when (val result = restoredSessionRefresher.ensureFreshAccessToken(forceRefresh = true)) {
+            val result = withContext(ioDispatcher) {
+                restoredSessionRefresher.ensureFreshAccessToken(forceRefresh = true)
+            }
+            when (result) {
                 is RestoredSessionRefresher.RefreshResult.Success -> return
+                is RestoredSessionRefresher.RefreshResult.StaleSession -> return
                 is RestoredSessionRefresher.RefreshResult.SessionExpired -> {
-                    authStateManager.clearAuthState()
-                    sessionExpiredNotifier.notifySessionExpired()
+                    if (authStateManager.clearAuthStateIfGenerationMatches(result.generation)) {
+                        sessionExpiredNotifier.notifySessionExpired()
+                    }
                     return
                 }
                 is RestoredSessionRefresher.RefreshResult.TransientError -> throw result.cause
