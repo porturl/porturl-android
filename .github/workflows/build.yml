@@ -71,7 +71,7 @@ jobs:
         run: |
           chmod +x gradlew
           echo "Running validation checks..."
-          ./gradlew lintDebug testDebugUnitTest --continue --build-cache
+          ./gradlew lintDebug testDebugUnitTest createDebugUnitTestCoverageReport --continue --build-cache
 
       - name: Collect test results
         id: test-results

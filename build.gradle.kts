@@ -11,7 +11,21 @@ sonar {
     properties {
         property("sonar.projectKey", "porturl_porturl-android")
         property("sonar.organization", "porturl")
-        property("sonar.androidLint.reportPaths", "app/build/reports/lint-results-debug.xml")
     }
+}
+
+project(":app") {
+    extensions.configure<org.sonarqube.gradle.SonarExtension>("sonar") {
+        properties {
+            property(
+                "sonar.coverage.jacoco.xmlReportPaths",
+                layout.buildDirectory.file("reports/coverage/test/debug/report.xml").get().asFile.absolutePath
+            )
+        }
+    }
+}
+
+tasks.named("sonar") {
+    mustRunAfter(":app:createDebugUnitTestCoverageReport")
 }
 
