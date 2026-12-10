@@ -99,7 +99,7 @@ class RestoreCredentialManager @Inject constructor(
      */
     suspend fun ensureRestoreCredentialCreated(): Boolean = withContext(ioDispatcher) {
         operationMutex.withLock {
-            if (!authStateManager.isAuthenticated) {
+            if (!authStateManager.current.isAuthorized) {
                 return@withLock false
             }
             val normalizedBackendUrl = RestoredSession.normalizeBackendUrl(settingsRepository.backendUrl.first())
@@ -211,16 +211,20 @@ class RestoreCredentialManager @Inject constructor(
                 Log.d(TAG, "Skipping restore credential sign-in: backend URL not configured")
                 return@withLock false
             }
+            val startGeneration = authStateManager.currentSessionGeneration
             val normalizedBackendUrl = RestoredSession.normalizeBackendUrl(settingsRepository.backendUrl.first())
-            executeRestoreSignIn(normalizedBackendUrl)
+            executeRestoreSignIn(normalizedBackendUrl, startGeneration)
         }
     }
 
-    private suspend fun executeRestoreSignIn(normalizedBackendUrl: String): Boolean {
+    private suspend fun executeRestoreSignIn(
+        normalizedBackendUrl: String,
+        startGeneration: Long
+    ): Boolean {
         return try {
             val authenticationJson = fetchAuthenticationOptionsJson() ?: return false
             val assertionJson = requestDeviceRestoreAssertion(authenticationJson) ?: return false
-            verifyAssertionAndPersistSession(assertionJson, normalizedBackendUrl)
+            verifyAssertionAndPersistSession(assertionJson, normalizedBackendUrl, startGeneration)
         } catch (_: NoCredentialException) {
             Log.d(TAG, "No Restore Credential present on this device")
             false
@@ -268,7 +272,8 @@ class RestoreCredentialManager @Inject constructor(
 
     private suspend fun verifyAssertionAndPersistSession(
         assertionJson: String,
-        normalizedBackendUrl: String
+        normalizedBackendUrl: String,
+        startGeneration: Long
     ): Boolean {
         val verifyResponse = unauthenticatedApi.verifyRestoreCredentialAuthentication(
             RestoreCredentialAuthenticationRequest(authenticationResponseJson = assertionJson)
@@ -278,6 +283,11 @@ class RestoreCredentialManager @Inject constructor(
             return false
         }
         val sessionBody = verifyResponse.body() ?: return false
+        val currentBackendUrl = RestoredSession.normalizeBackendUrl(settingsRepository.backendUrl.first())
+        if (currentBackendUrl != normalizedBackendUrl) {
+            Log.i(TAG, "Discarding stale restore sign-in because backend URL changed")
+            return false
+        }
         val restoredSession = RestoredSession(
             accessToken = sessionBody.accessToken,
             refreshToken = sessionBody.refreshToken,
@@ -285,8 +295,8 @@ class RestoreCredentialManager @Inject constructor(
             credentialId = sessionBody.credentialId,
             backendUrl = normalizedBackendUrl
         )
-        if (!authStateManager.saveRestoredSession(restoredSession)) {
-            Log.e(TAG, "Failed to securely persist restored session; aborting silent sign-in")
+        if (!authStateManager.commitRestoredSessionIfGenerationMatches(startGeneration, restoredSession)) {
+            Log.w(TAG, "Aborted committing restored session (competing login/backend change or persistence failure)")
             return false
         }
         if (!sessionBody.credentialId.isNullOrBlank()) {
@@ -304,9 +314,14 @@ class RestoreCredentialManager @Inject constructor(
         revokeOnServer: Boolean = true,
         credentialIdOverride: String? = null,
         refreshTokenOverride: String? = null,
-        useAuthenticatedRevoke: Boolean? = null
+        useAuthenticatedRevoke: Boolean? = null,
+        expectedGeneration: Long? = null
     ) = withContext(ioDispatcher) {
         operationMutex.withLock {
+            if (expectedGeneration != null && authStateManager.currentSessionGeneration != expectedGeneration) {
+                Log.d(TAG, "Skipping stale restore credential clear (session generation changed)")
+                return@withLock
+            }
             val marker = readLocalMarker()
             val restoredSession = authStateManager.currentRestoredSession
             val credentialId = credentialIdOverride ?: marker?.credentialId ?: restoredSession?.credentialId
@@ -315,6 +330,10 @@ class RestoreCredentialManager @Inject constructor(
 
             if (revokeOnServer && (credentialId != null || refreshToken != null)) {
                 revokeOnBackend(credentialId, refreshToken, useAuth)
+            }
+            if (expectedGeneration != null && authStateManager.currentSessionGeneration != expectedGeneration) {
+                Log.d(TAG, "Skipping Credential Manager clear because a newer session became active")
+                return@withLock
             }
             performDualClear()
             deleteLocalMarker()

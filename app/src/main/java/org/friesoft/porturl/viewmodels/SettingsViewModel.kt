@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.friesoft.porturl.AppLocaleManager
@@ -24,6 +25,7 @@ import org.friesoft.porturl.client.model.Branding
 import org.friesoft.porturl.client.model.BrandingUpdateRequest
 import org.friesoft.porturl.client.model.IconCatalogEntry
 import org.friesoft.porturl.data.auth.AuthStateManager
+import org.friesoft.porturl.data.auth.RestoredSession
 import org.friesoft.porturl.data.model.ColorSource
 import org.friesoft.porturl.data.model.CustomColors
 import org.friesoft.porturl.data.model.ThemeMode
@@ -349,8 +351,11 @@ class SettingsViewModel @Inject constructor(
             _validationState.value = ValidationState.LOADING
             // Attempt to validate the new URL
             if (configRepository.validateBackendUrl(url)) {
-                // Clear any restored session tied to a different backend before switching URLs
-                authStateManager.clearRestoredSessionIfDifferentBackend(url)
+                val previousUrl = settingsRepository.backendUrl.first()
+                if (RestoredSession.normalizeBackendUrl(previousUrl) != RestoredSession.normalizeBackendUrl(url)) {
+                    // Invalidate any pending restore commit or active session tied to the previous backend
+                    authStateManager.onBackendUrlChanged(url)
+                }
                 // If valid, save it to persistent storage
                 settingsRepository.saveBackendUrl(url)
                 _validationState.value = ValidationState.SUCCESS

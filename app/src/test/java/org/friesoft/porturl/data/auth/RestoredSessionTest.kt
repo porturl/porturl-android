@@ -45,18 +45,28 @@ class RestoredSessionTest {
     }
 
     @Test
-    fun `matchesBackendUrl normalizes trailing slash and case and rejects different backends`() {
+    fun `matchesBackendUrl normalizes scheme host and trailing slash while preserving path case`() {
         val session = RestoredSession(
             accessToken = "tok",
             refreshToken = "ref",
             expiresAtEpochSeconds = 2_000L,
             credentialId = "cred-1",
-            backendUrl = "https://Portal.Example.com/"
+            backendUrl = "https://Portal.Example.com/TeamA/"
         )
 
-        assertTrue(session.matchesBackendUrl("https://portal.example.com"))
-        assertTrue(session.matchesBackendUrl("  https://portal.example.com/  "))
-        assertFalse(session.matchesBackendUrl("https://other.example.com"))
+        assertTrue(session.matchesBackendUrl("https://portal.example.com/TeamA"))
+        assertTrue(session.matchesBackendUrl("  HTTPS://PORTAL.EXAMPLE.COM:443/TeamA/  "))
+        assertFalse(session.matchesBackendUrl("https://portal.example.com/teama"))
+        assertFalse(session.matchesBackendUrl("https://other.example.com/TeamA"))
+
+        assertEquals(
+            "https://portal.example.com/TeamA",
+            RestoredSession.normalizeBackendUrl("HTTPS://Portal.Example.COM/TeamA/")
+        )
+        assertEquals(
+            "https://portal.example.com/teama",
+            RestoredSession.normalizeBackendUrl("https://portal.example.com/teama/")
+        )
 
         // Legacy sessions without backendUrl metadata remain compatible
         val legacySession = session.copy(backendUrl = "")

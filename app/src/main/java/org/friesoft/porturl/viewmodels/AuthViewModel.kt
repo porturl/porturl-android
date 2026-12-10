@@ -98,9 +98,11 @@ class AuthViewModel @Inject constructor(
                 fetchCurrentUser()
                 // Then check roles
                 checkIsAdminInternal()
-                // Backfill a Restore Credential for existing already-signed-in users
-                launch {
-                    restoreCredentialManager.ensureRestoreCredentialCreated()
+                // Backfill a Restore Credential for existing Keycloak-signed-in users
+                if (currentAuthState.isAuthorized) {
+                    launch {
+                        restoreCredentialManager.ensureRestoreCredentialCreated()
+                    }
                 }
             } else {
                 // Tier 2 foreground fallback: attempt silent Restore Credential sign-in
@@ -119,11 +121,18 @@ class AuthViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
+            var lastObservedNormalizedUrl: String? = null
             settingsRepository.backendUrl.collect { url ->
                 _loginError.value = null
-                if (authStateManager.clearRestoredSessionIfDifferentBackend(url)
-                    || (!authStateManager.isAuthenticated && _isAuthenticated.value)
-                ) {
+                val normalized = org.friesoft.porturl.data.auth.RestoredSession.normalizeBackendUrl(url)
+                val backendChanged = lastObservedNormalizedUrl != null && lastObservedNormalizedUrl != normalized
+                lastObservedNormalizedUrl = normalized
+                val sessionCleared = if (backendChanged) {
+                    authStateManager.onBackendUrlChanged(url)
+                } else {
+                    authStateManager.clearRestoredSessionIfDifferentBackend(url)
+                }
+                if (sessionCleared || (!authStateManager.isAuthenticated && _isAuthenticated.value)) {
                     _authState.value = AuthState()
                     _isAuthenticated.value = false
                     _currentUser.value = null
@@ -153,15 +162,19 @@ class AuthViewModel @Inject constructor(
 
         viewModelScope.launch {
             sessionNotifier.sessionExpiredEvents.collect {
+                val expiredGeneration = authStateManager.currentSessionGeneration
                 _authState.value = AuthState()
                 _isAuthenticated.value = false
                 _currentUser.value = null
                 _isAdmin.value = false
                 _userRoles.value = emptyList()
                 _showSessionExpiredDialog.value = true
-                // Clear local restore credential when the server invalidates the session
+                // Clear local restore credential only if no successor login has started since expiration
                 launch {
-                    restoreCredentialManager.clearRestoreCredential(revokeOnServer = false)
+                    restoreCredentialManager.clearRestoreCredential(
+                        revokeOnServer = false,
+                        expectedGeneration = expiredGeneration
+                    )
                 }
             }
         }
@@ -232,7 +245,9 @@ class AuthViewModel @Inject constructor(
             if (_isAuthenticated.value) {
                 fetchCurrentUser()
                 checkIsAdminInternal()
-                launch { restoreCredentialManager.ensureRestoreCredentialCreated() }
+                if (authStateManager.current.isAuthorized) {
+                    launch { restoreCredentialManager.ensureRestoreCredentialCreated() }
+                }
             } else {
                 attemptForegroundRestoreIfNeeded()
             }
@@ -248,7 +263,9 @@ class AuthViewModel @Inject constructor(
                     fetchCurrentUser()
                     checkIsAdminInternal()
                 }
-                launch { restoreCredentialManager.ensureRestoreCredentialCreated() }
+                if (authStateManager.current.isAuthorized) {
+                    launch { restoreCredentialManager.ensureRestoreCredentialCreated() }
+                }
             } else {
                 attemptForegroundRestoreIfNeeded()
             }
@@ -353,15 +370,10 @@ class AuthViewModel @Inject constructor(
                     useAuthenticatedRevoke = false
                 )
             } else {
-                // Primary AppAuth session: revoke while Bearer token is still present, then clear local state
+                // Primary AppAuth session: revoke while Bearer token is still present, then launch
+                // Keycloak end-session redirect while ProfileScreen's logoutLauncher is still registered,
+                // and always clear local auth state afterward even if the redirect fails.
                 restoreCredentialManager.clearRestoreCredential(revokeOnServer = true)
-                authStateManager.clearAuthState()
-                _authState.value = AuthState()
-                _isAuthenticated.value = false
-                _isAdmin.value = false
-                _userRoles.value = emptyList()
-                _currentUser.value = null
-
                 if (idToken != null) {
                     runCatching {
                         authService.performEndSessionRequest(idToken, launcher)
@@ -369,6 +381,12 @@ class AuthViewModel @Inject constructor(
                         Log.w("AuthViewModel", "End-session redirect failed during logout", e)
                     }
                 }
+                authStateManager.clearAuthState()
+                _authState.value = AuthState()
+                _isAuthenticated.value = false
+                _isAdmin.value = false
+                _userRoles.value = emptyList()
+                _currentUser.value = null
             }
             checkBackendUrlValid()
         }
