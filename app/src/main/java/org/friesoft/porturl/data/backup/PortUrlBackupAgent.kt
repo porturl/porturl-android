@@ -26,7 +26,7 @@ class PortUrlBackupAgent : BackupAgent() {
 
     @EntryPoint
     @InstallIn(SingletonComponent::class)
-    interface BackupAgentEntryPoint {
+    fun interface BackupAgentEntryPoint {
         fun restoreCredentialManager(): RestoreCredentialManager
     }
 

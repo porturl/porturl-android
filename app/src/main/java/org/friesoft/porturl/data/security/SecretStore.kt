@@ -3,13 +3,19 @@ package org.friesoft.porturl.data.security
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import com.google.crypto.tink.Aead
 import com.google.crypto.tink.KeyTemplates
 import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.aead.AeadConfig
 import com.google.crypto.tink.integration.android.AndroidKeysetManager
+import com.google.crypto.tink.shaded.protobuf.InvalidProtocolBufferException
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.security.InvalidKeyException
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
+import javax.crypto.AEADBadTagException
+import javax.crypto.BadPaddingException
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -18,8 +24,9 @@ import javax.inject.Singleton
  * using Tink AES256-GCM backed by Android Keystore.
  *
  * Initialized lazily so there is no keystore overhead when no encrypted secrets are stored.
- * Automatically recovers from corrupted or restored-from-another-device Tink keysets by
- * resetting the keyset SharedPreferences and generating a fresh device-bound key.
+ * Automatically recovers from confirmed corrupted or restored-from-another-device Tink keysets by
+ * resetting the keyset SharedPreferences and generating a fresh device-bound key, while avoiding
+ * destructive resets on transient Android Keystore errors.
  */
 @Singleton
 class SecretStore @Inject constructor(
@@ -33,13 +40,23 @@ class SecretStore @Inject constructor(
         try {
             AeadConfig.register()
             return buildAead()
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to initialize Tink AEAD for SecretStore; resetting stale keyset", e)
+        } catch (firstError: Exception) {
+            Log.w(TAG, "Initial Tink AEAD setup failed for SecretStore; retrying once before recovery", firstError)
+            val secondError = try {
+                return buildAead()
+            } catch (retryError: Exception) {
+                retryError
+            }
+            if (!isUnrecoverableKeysetError(firstError) && !isUnrecoverableKeysetError(secondError)) {
+                Log.e(TAG, "Transient Tink/Keystore error in SecretStore; preserving existing keyset", secondError)
+                return null
+            }
+            Log.w(TAG, "Unrecoverable Tink keyset in SecretStore; resetting stale keyset", secondError)
             resetCorruptedKeyset()
             return try {
                 buildAead()
-            } catch (retryEx: Exception) {
-                Log.e(TAG, "Failed to initialize Tink AEAD for SecretStore after reset", retryEx)
+            } catch (postResetError: Exception) {
+                Log.e(TAG, "Failed to initialize Tink AEAD for SecretStore after reset", postResetError)
                 null
             }
         }
@@ -56,12 +73,11 @@ class SecretStore @Inject constructor(
 
     private fun resetCorruptedKeyset() {
         try {
-            context.getSharedPreferences(PREF_FILE_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .clear()
-                .commit()
+            if (!context.deleteSharedPreferences(PREF_FILE_NAME)) {
+                Log.d(TAG, "SecretStore SharedPreferences $PREF_FILE_NAME did not exist during reset")
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to clear stale SecretStore SharedPreferences", e)
+            Log.w(TAG, "Failed to delete stale SecretStore SharedPreferences", e)
         }
         try {
             val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -103,5 +119,25 @@ class SecretStore @Inject constructor(
         private const val PREF_FILE_NAME = "porturl_secret_prefs"
         private const val MASTER_KEY_ALIAS = "porturl_secret_master_key"
         private const val MASTER_KEY_URI = "android-keystore://$MASTER_KEY_ALIAS"
+        private const val MAX_CAUSE_DEPTH = 10
+
+        internal fun isUnrecoverableKeysetError(throwable: Throwable?): Boolean {
+            var current = throwable
+            var depth = 0
+            while (current != null && depth < MAX_CAUSE_DEPTH) {
+                if (current is AEADBadTagException
+                    || current is BadPaddingException
+                    || current is KeyPermanentlyInvalidatedException
+                    || current is UnrecoverableKeyException
+                    || current is InvalidKeyException
+                    || current is InvalidProtocolBufferException
+                ) {
+                    return true
+                }
+                current = current.cause
+                depth++
+            }
+            return false
+        }
     }
 }

@@ -121,19 +121,23 @@ class AuthInterceptor @Inject constructor(
         chain: Interceptor.Chain,
         originalRequest: okhttp3.Request
     ): Response {
-        val token = when (val result = restoredSessionRefresher.ensureFreshAccessToken(forceRefresh = false)) {
-            is RestoredSessionRefresher.RefreshResult.Success -> result.session.accessToken
+        val initialResult = restoredSessionRefresher.ensureFreshAccessToken(forceRefresh = false)
+        val initialSuccess = when (initialResult) {
+            is RestoredSessionRefresher.RefreshResult.Success -> initialResult
             is RestoredSessionRefresher.RefreshResult.SessionExpired -> {
-                expireSession()
+                expireSessionIfGenerationMatches(initialResult.generation)
+                return chain.proceed(originalRequest)
+            }
+            is RestoredSessionRefresher.RefreshResult.StaleSession -> {
                 return chain.proceed(originalRequest)
             }
             is RestoredSessionRefresher.RefreshResult.TransientError -> {
-                throw IOException("Restored session token refresh failed due to connectivity error", result.cause)
+                throw IOException("Restored session token refresh failed due to connectivity error", initialResult.cause)
             }
         }
 
         val authenticatedRequest = originalRequest.newBuilder()
-            .header("Authorization", "Bearer $token")
+            .header("Authorization", "Bearer ${initialSuccess.session.accessToken}")
             .build()
         val response = chain.proceed(authenticatedRequest)
 
@@ -146,12 +150,15 @@ class AuthInterceptor @Inject constructor(
                         .build()
                     val retriedResponse = chain.proceed(retriedRequest)
                     if (retriedResponse.code == 401) {
-                        expireSession()
+                        expireSessionIfGenerationMatches(retry.generation)
                     }
                     return retriedResponse
                 }
                 is RestoredSessionRefresher.RefreshResult.SessionExpired -> {
-                    expireSession()
+                    expireSessionIfGenerationMatches(retry.generation)
+                    return chain.proceed(originalRequest)
+                }
+                is RestoredSessionRefresher.RefreshResult.StaleSession -> {
                     return chain.proceed(originalRequest)
                 }
                 is RestoredSessionRefresher.RefreshResult.TransientError -> {
@@ -163,10 +170,11 @@ class AuthInterceptor @Inject constructor(
         return response
     }
 
-    private fun expireSession() {
-        runBlocking {
-            authStateManager.clearAuthState()
-            sessionNotifier.notifySessionExpired()
+    private fun expireSessionIfGenerationMatches(expectedGeneration: Long) {
+        if (authStateManager.clearAuthStateIfGenerationMatches(expectedGeneration)) {
+            runBlocking {
+                sessionNotifier.notifySessionExpired()
+            }
         }
     }
 

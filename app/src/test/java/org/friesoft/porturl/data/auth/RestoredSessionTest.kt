@@ -30,7 +30,8 @@ class RestoredSessionTest {
             accessToken = "eyJ.abc.def",
             refreshToken = "opaque-refresh",
             expiresAtEpochSeconds = 1_750_000_000L,
-            credentialId = "cred-id-1"
+            credentialId = "cred-id-1",
+            backendUrl = "https://portal.example.com"
         )
         val encoded = json.encodeToString(session)
         assertEquals(session, json.decodeFromString<RestoredSession>(encoded))
@@ -41,5 +42,24 @@ class RestoredSessionTest {
         )
         val encodedMarker = json.encodeToString(marker)
         assertEquals(marker, json.decodeFromString<RestoreCredentialManager.LocalSyncMarker>(encodedMarker))
+    }
+
+    @Test
+    fun `matchesBackendUrl normalizes trailing slash and case and rejects different backends`() {
+        val session = RestoredSession(
+            accessToken = "tok",
+            refreshToken = "ref",
+            expiresAtEpochSeconds = 2_000L,
+            credentialId = "cred-1",
+            backendUrl = "https://Portal.Example.com/"
+        )
+
+        assertTrue(session.matchesBackendUrl("https://portal.example.com"))
+        assertTrue(session.matchesBackendUrl("  https://portal.example.com/  "))
+        assertFalse(session.matchesBackendUrl("https://other.example.com"))
+
+        // Legacy sessions without backendUrl metadata remain compatible
+        val legacySession = session.copy(backendUrl = "")
+        assertTrue(legacySession.matchesBackendUrl("https://portal.example.com"))
     }
 }

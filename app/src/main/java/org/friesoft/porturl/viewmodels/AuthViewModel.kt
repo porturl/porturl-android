@@ -121,6 +121,15 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             settingsRepository.backendUrl.collect { url ->
                 _loginError.value = null
+                if (authStateManager.clearRestoredSessionIfDifferentBackend(url)
+                    || (!authStateManager.isAuthenticated && _isAuthenticated.value)
+                ) {
+                    _authState.value = AuthState()
+                    _isAuthenticated.value = false
+                    _currentUser.value = null
+                    _isAdmin.value = false
+                    _userRoles.value = emptyList()
+                }
                 _isBackendUrlValid.value = configRepository.validateBackendUrl(url)
             }
         }
@@ -297,7 +306,15 @@ class AuthViewModel @Inject constructor(
     fun handleAuthorizationResponse(intent: Intent) {
         viewModelScope.launch {
             val authState = authService.handleAuthorizationResponse(intent)
-            authStateManager.replace(authState)
+            try {
+                authStateManager.replace(authState)
+            } catch (e: IllegalStateException) {
+                Log.e("AuthViewModel", "Failed to securely persist AuthState after login", e)
+                _loginError.value = R.string.authviewmodel_error_could_not_connect_backend
+                _authState.value = AuthState()
+                _isAuthenticated.value = false
+                return@launch
+            }
             _authState.value = authState
             _isAuthenticated.value = authStateManager.isAuthenticated
             // Sequentially fetch user then roles to avoid backend race conditions and ensure user creation
@@ -315,23 +332,44 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             val currentState = authStateManager.current
             val idToken = if (currentState.isAuthorized) currentState.idToken else null
+            val restoredSession = authStateManager.currentRestoredSession
 
-            // Revoke on server (while token is still available) and perform Credential Manager dual clear
-            restoreCredentialManager.clearRestoreCredential(revokeOnServer = true)
+            if (restoredSession != null && !currentState.isAuthorized) {
+                // Immediately invalidate local state + generation so in-flight refreshes cannot resurrect the session,
+                // then revoke anonymously using the captured refresh token and matching credentialId.
+                val capturedCredentialId = restoredSession.credentialId
+                val capturedRefreshToken = restoredSession.refreshToken
+                authStateManager.clearAuthState()
+                _authState.value = AuthState()
+                _isAuthenticated.value = false
+                _isAdmin.value = false
+                _userRoles.value = emptyList()
+                _currentUser.value = null
 
-            if (idToken != null) {
-                runCatching {
-                    authService.performEndSessionRequest(idToken, launcher)
-                }.onFailure { e ->
-                    Log.w("AuthViewModel", "End-session redirect failed during logout", e)
+                restoreCredentialManager.clearRestoreCredential(
+                    revokeOnServer = true,
+                    credentialIdOverride = capturedCredentialId,
+                    refreshTokenOverride = capturedRefreshToken,
+                    useAuthenticatedRevoke = false
+                )
+            } else {
+                // Primary AppAuth session: revoke while Bearer token is still present, then clear local state
+                restoreCredentialManager.clearRestoreCredential(revokeOnServer = true)
+                authStateManager.clearAuthState()
+                _authState.value = AuthState()
+                _isAuthenticated.value = false
+                _isAdmin.value = false
+                _userRoles.value = emptyList()
+                _currentUser.value = null
+
+                if (idToken != null) {
+                    runCatching {
+                        authService.performEndSessionRequest(idToken, launcher)
+                    }.onFailure { e ->
+                        Log.w("AuthViewModel", "End-session redirect failed during logout", e)
+                    }
                 }
             }
-            authStateManager.clearAuthState()
-            _authState.value = AuthState()
-            _isAuthenticated.value = false
-            _isAdmin.value = false
-            _userRoles.value = emptyList()
-            _currentUser.value = null
             checkBackendUrlValid()
         }
     }

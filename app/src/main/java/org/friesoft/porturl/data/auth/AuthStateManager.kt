@@ -22,6 +22,7 @@ import kotlinx.serialization.json.Json
 import net.openid.appauth.AuthState
 import java.lang.ref.WeakReference
 import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "auth_state_secure")
@@ -34,13 +35,28 @@ data class RestoredSession(
     val accessToken: String,
     val refreshToken: String,
     val expiresAtEpochSeconds: Long,
-    val credentialId: String? = null
+    val credentialId: String? = null,
+    val backendUrl: String = ""
 ) {
     fun isAccessTokenExpired(nowEpochSeconds: Long = System.currentTimeMillis() / 1000L, skewSeconds: Long = 60L): Boolean =
         nowEpochSeconds + skewSeconds >= expiresAtEpochSeconds
+
+    fun matchesBackendUrl(currentBackendUrl: String): Boolean {
+        val normalizedSessionUrl = normalizeBackendUrl(backendUrl)
+        if (normalizedSessionUrl.isEmpty()) {
+            return true
+        }
+        return normalizedSessionUrl == normalizeBackendUrl(currentBackendUrl)
+    }
+
+    companion object {
+        fun normalizeBackendUrl(url: String): String = url.trim().trimEnd('/').lowercase()
+    }
 }
 
 class AuthStateManager private constructor(private val context: Context) {
+    private val stateLock = Any()
+    private val sessionGeneration = AtomicLong(0L)
     private val currentAuthState: AtomicReference<AuthState?> = AtomicReference(null)
     private val currentRestoredSessionRef: AtomicReference<RestoredSession?> = AtomicReference(null)
     @Volatile
@@ -79,12 +95,11 @@ class AuthStateManager private constructor(private val context: Context) {
 
     private fun resetCorruptedKeysetAndData() {
         try {
-            context.getSharedPreferences(PREF_FILE_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .clear()
-                .commit()
+            if (!context.deleteSharedPreferences(PREF_FILE_NAME)) {
+                Log.d(TAG, "AuthStateManager SharedPreferences $PREF_FILE_NAME did not exist during reset")
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to clear stale Tink SharedPreferences", e)
+            Log.w(TAG, "Failed to delete stale Tink SharedPreferences", e)
         }
         try {
             val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -107,6 +122,10 @@ class AuthStateManager private constructor(private val context: Context) {
     }
 
     @get:AnyThread
+    val currentSessionGeneration: Long
+        get() = sessionGeneration.get()
+
+    @get:AnyThread
     val current: AuthState
         get() {
             val cached = currentAuthState.get()
@@ -127,7 +146,7 @@ class AuthStateManager private constructor(private val context: Context) {
             if (restoredSessionLoaded) {
                 return currentRestoredSessionRef.get()
             }
-            synchronized(this) {
+            synchronized(stateLock) {
                 if (!restoredSessionLoaded) {
                     currentRestoredSessionRef.set(readRestoredSession())
                     restoredSessionLoaded = true
@@ -141,14 +160,17 @@ class AuthStateManager private constructor(private val context: Context) {
         get() = current.isAuthorized || currentRestoredSession != null
 
     @AnyThread
-    fun replace(state: AuthState): AuthState {
-        writeState(state, clearRestoredSession = state.isAuthorized)
+    fun replace(state: AuthState): AuthState = synchronized(stateLock) {
+        if (!writeState(state, clearRestoredSession = state.isAuthorized)) {
+            throw IllegalStateException("Failed to persist AuthState securely")
+        }
         currentAuthState.set(state)
         if (state.isAuthorized) {
+            sessionGeneration.incrementAndGet()
             currentRestoredSessionRef.set(null)
             restoredSessionLoaded = true
         }
-        return state
+        state
     }
 
     @AnyThread
@@ -157,25 +179,84 @@ class AuthStateManager private constructor(private val context: Context) {
     }
 
     @AnyThread
-    fun saveRestoredSession(session: RestoredSession) {
-        writeRestoredSession(session)
+    fun saveRestoredSession(session: RestoredSession): Boolean = synchronized(stateLock) {
+        if (!writeRestoredSession(session)) {
+            return false
+        }
+        sessionGeneration.incrementAndGet()
         currentRestoredSessionRef.set(session)
         restoredSessionLoaded = true
         currentAuthState.set(AuthState())
+        true
     }
 
     @AnyThread
-    fun clearAuthState() {
-        val clearedState = AuthState()
+    fun saveRestoredSessionIfGenerationMatches(expectedGeneration: Long, session: RestoredSession): Boolean =
+        synchronized(stateLock) {
+            if (sessionGeneration.get() != expectedGeneration) {
+                Log.d(TAG, "Discarding stale restored session refresh due to generation change")
+                return false
+            }
+            if (!writeRestoredSession(session)) {
+                return false
+            }
+            currentRestoredSessionRef.set(session)
+            restoredSessionLoaded = true
+            currentAuthState.set(AuthState())
+            true
+        }
+
+    @AnyThread
+    fun clearAuthState() = synchronized(stateLock) {
+        sessionGeneration.incrementAndGet()
+        clearPersistedAuthEntries()
+        currentAuthState.set(AuthState())
+        currentRestoredSessionRef.set(null)
+        restoredSessionLoaded = true
+    }
+
+    @AnyThread
+    fun clearAuthStateIfGenerationMatches(expectedGeneration: Long): Boolean = synchronized(stateLock) {
+        if (sessionGeneration.get() != expectedGeneration) {
+            Log.d(TAG, "Ignoring stale session expiration due to generation change")
+            return false
+        }
+        sessionGeneration.incrementAndGet()
+        clearPersistedAuthEntries()
+        currentAuthState.set(AuthState())
+        currentRestoredSessionRef.set(null)
+        restoredSessionLoaded = true
+        true
+    }
+
+    @AnyThread
+    fun clearRestoredSessionIfDifferentBackend(newBackendUrl: String): Boolean = synchronized(stateLock) {
+        val session = currentRestoredSession ?: return false
+        if (session.matchesBackendUrl(newBackendUrl)) {
+            return false
+        }
+        sessionGeneration.incrementAndGet()
+        runCatching {
+            runBlocking {
+                context.dataStore.edit {
+                    it.remove(KEY_RESTORED_SESSION_ENCRYPTED)
+                }
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to clear restored session for previous backend", e)
+        }
+        currentRestoredSessionRef.set(null)
+        restoredSessionLoaded = true
+        true
+    }
+
+    private fun clearPersistedAuthEntries() {
         runBlocking {
             context.dataStore.edit {
                 it.remove(KEY_STATE_ENCRYPTED)
                 it.remove(KEY_RESTORED_SESSION_ENCRYPTED)
             }
         }
-        currentAuthState.set(clearedState)
-        currentRestoredSessionRef.set(null)
-        restoredSessionLoaded = true
     }
 
     @AnyThread
@@ -200,22 +281,32 @@ class AuthStateManager private constructor(private val context: Context) {
     }
 
     @AnyThread
-    private fun writeState(state: AuthState?, clearRestoredSession: Boolean) {
-        val primitive = aead ?: return
-        runBlocking {
-            context.dataStore.edit { prefs ->
-                if (state == null) {
-                    prefs.remove(KEY_STATE_ENCRYPTED)
-                } else {
-                    val stateJson = state.jsonSerializeString()
-                    val encryptedBytes = primitive.encrypt(stateJson.toByteArray(Charsets.UTF_8), null)
-                    val encryptedBase64 = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
-                    prefs[KEY_STATE_ENCRYPTED] = encryptedBase64
-                }
-                if (clearRestoredSession) {
-                    prefs.remove(KEY_RESTORED_SESSION_ENCRYPTED)
+    private fun writeState(state: AuthState?, clearRestoredSession: Boolean): Boolean {
+        val primitive = aead
+        if (primitive == null) {
+            Log.e(TAG, "Cannot persist AuthState: Tink AEAD unavailable")
+            return false
+        }
+        return try {
+            runBlocking {
+                context.dataStore.edit { prefs ->
+                    if (state == null) {
+                        prefs.remove(KEY_STATE_ENCRYPTED)
+                    } else {
+                        val stateJson = state.jsonSerializeString()
+                        val encryptedBytes = primitive.encrypt(stateJson.toByteArray(Charsets.UTF_8), null)
+                        val encryptedBase64 = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
+                        prefs[KEY_STATE_ENCRYPTED] = encryptedBase64
+                    }
+                    if (clearRestoredSession) {
+                        prefs.remove(KEY_RESTORED_SESSION_ENCRYPTED)
+                    }
                 }
             }
+            true
+        } catch (ex: Exception) {
+            Log.e(TAG, "Failed to persist AuthState", ex)
+            false
         }
     }
 
@@ -236,20 +327,30 @@ class AuthStateManager private constructor(private val context: Context) {
     }
 
     @AnyThread
-    private fun writeRestoredSession(session: RestoredSession?) {
-        val primitive = aead ?: return
-        runBlocking {
-            context.dataStore.edit { prefs ->
-                if (session == null) {
-                    prefs.remove(KEY_RESTORED_SESSION_ENCRYPTED)
-                } else {
-                    val serialized = json.encodeToString(session)
-                    val encryptedBytes = primitive.encrypt(serialized.toByteArray(Charsets.UTF_8), null)
-                    val encryptedBase64 = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
-                    prefs[KEY_RESTORED_SESSION_ENCRYPTED] = encryptedBase64
-                    prefs.remove(KEY_STATE_ENCRYPTED)
+    private fun writeRestoredSession(session: RestoredSession?): Boolean {
+        val primitive = aead
+        if (primitive == null) {
+            Log.e(TAG, "Cannot persist RestoredSession: Tink AEAD unavailable")
+            return false
+        }
+        return try {
+            runBlocking {
+                context.dataStore.edit { prefs ->
+                    if (session == null) {
+                        prefs.remove(KEY_RESTORED_SESSION_ENCRYPTED)
+                    } else {
+                        val serialized = json.encodeToString(session)
+                        val encryptedBytes = primitive.encrypt(serialized.toByteArray(Charsets.UTF_8), null)
+                        val encryptedBase64 = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
+                        prefs[KEY_RESTORED_SESSION_ENCRYPTED] = encryptedBase64
+                        prefs.remove(KEY_STATE_ENCRYPTED)
+                    }
                 }
             }
+            true
+        } catch (ex: Exception) {
+            Log.e(TAG, "Failed to persist RestoredSession", ex)
+            false
         }
     }
 

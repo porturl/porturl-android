@@ -23,6 +23,7 @@ import org.friesoft.porturl.appLanguages
 import org.friesoft.porturl.client.model.Branding
 import org.friesoft.porturl.client.model.BrandingUpdateRequest
 import org.friesoft.porturl.client.model.IconCatalogEntry
+import org.friesoft.porturl.data.auth.AuthStateManager
 import org.friesoft.porturl.data.model.ColorSource
 import org.friesoft.porturl.data.model.CustomColors
 import org.friesoft.porturl.data.model.ThemeMode
@@ -67,6 +68,7 @@ class SettingsViewModel @Inject constructor(
     private val appLocaleManager: AppLocaleManager,
     private val connectivityMonitor: BackendConnectivityMonitor,
     private val vpnController: VpnController,
+    private val authStateManager: AuthStateManager,
     @param:javax.inject.Named("yaml_mapper") private val yamlMapper: com.fasterxml.jackson.databind.ObjectMapper,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
@@ -347,6 +349,8 @@ class SettingsViewModel @Inject constructor(
             _validationState.value = ValidationState.LOADING
             // Attempt to validate the new URL
             if (configRepository.validateBackendUrl(url)) {
+                // Clear any restored session tied to a different backend before switching URLs
+                authStateManager.clearRestoredSessionIfDifferentBackend(url)
                 // If valid, save it to persistent storage
                 settingsRepository.saveBackendUrl(url)
                 _validationState.value = ValidationState.SUCCESS

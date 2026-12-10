@@ -73,7 +73,6 @@ object AppModule {
         dynamicBaseUrlInterceptor: org.friesoft.porturl.data.auth.DynamicBaseUrlInterceptor,
         authInterceptor: AuthInterceptor? = null
     ): OkHttpClient {
-        val logging = HttpLoggingInterceptor().setLevel(HttpLoggingInterceptor.Level.BODY)
         val builder = OkHttpClient.Builder()
             .addInterceptor(dynamicBaseUrlInterceptor)
             .apply {
@@ -81,15 +80,25 @@ object AppModule {
                     addInterceptor(authInterceptor)
                 }
             }
-            .addInterceptor(logging)
             .connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
             .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
         if (BuildConfig.DEBUG) {
+            val logging = HttpLoggingInterceptor().apply {
+                level = HttpLoggingInterceptor.Level.HEADERS
+                redactHeader("Authorization")
+                redactHeader("Cookie")
+            }
+            builder.addInterceptor(logging)
             SslUtils.applySelfSignedTrust(context, builder)
         }
         return builder.build()
     }
+
+    @Provides
+    @Singleton
+    @Named("io_dispatcher")
+    fun provideIoDispatcher(): kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO
 
     private fun createRetrofit(
         okHttpClient: OkHttpClient,

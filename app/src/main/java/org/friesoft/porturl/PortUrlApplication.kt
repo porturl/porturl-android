@@ -20,6 +20,8 @@ import kotlin.time.Duration.Companion.minutes
 class PortUrlApplication : Application(), ImageLoaderFactory {
     lateinit var openTelemetryRum: OpenTelemetryRum
 
+    private val telemetryInitialized = java.util.concurrent.atomic.AtomicBoolean(false)
+
     @Inject
     lateinit var settingsRepository: SettingsRepository
 
@@ -29,9 +31,16 @@ class PortUrlApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
-        
-        val isTelemetryEnabled = settingsRepository.isTelemetryEnabledBlocking()
+        // Telemetry initialization is deferred to MainActivity.onCreate() via
+        // ensureTelemetryInitialized() so BackupAgent processes do not open
+        // settings.preferences_pb before onRestoreFinished() completes.
+    }
 
+    fun ensureTelemetryInitialized() {
+        if (!telemetryInitialized.compareAndSet(false, true)) {
+            return
+        }
+        val isTelemetryEnabled = settingsRepository.isTelemetryEnabledBlocking()
         if (isTelemetryEnabled) {
             openTelemetryRum = initializeOTel(settingsRepository)
         }
