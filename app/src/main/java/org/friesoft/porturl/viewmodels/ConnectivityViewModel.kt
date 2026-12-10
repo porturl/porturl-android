@@ -59,7 +59,17 @@ class ConnectivityViewModel @Inject constructor(
     }
 
     fun openVpnApp(provider: VpnProvider) {
+        connectivityMonitor.markOpeningVpnApp()
         vpnController.openVpnApp(provider)
+    }
+
+    fun openVpnAppAndConnect(provider: VpnProvider) {
+        connectivityMonitor.openVpnAppAndConnect(provider)
+    }
+
+    fun openVpnAppSettings(provider: VpnProvider) {
+        connectivityMonitor.markOpeningVpnApp()
+        vpnController.openVpnAppSettings(provider)
     }
 
     fun openAppPermissionSettings() {

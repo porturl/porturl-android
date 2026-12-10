@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.PowerManager
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -21,8 +22,16 @@ data class VpnEnvironmentStatus(
     val isWireGuardInstalled: Boolean = false,
     val isWireGuardPermissionGranted: Boolean = false,
     val isWireGuardPermissionDefined: Boolean = false,
-    val isWgTunnelInstalled: Boolean = false
-)
+    val isWireGuardBatteryUnrestricted: Boolean? = null,
+    val isWgTunnelInstalled: Boolean = false,
+    val isWgTunnelBatteryUnrestricted: Boolean? = null
+) {
+    fun isBatteryOptimized(provider: VpnProvider): Boolean = when (provider) {
+        VpnProvider.WIREGUARD -> isWireGuardBatteryUnrestricted == false
+        VpnProvider.WG_TUNNEL -> isWgTunnelBatteryUnrestricted == false
+        VpnProvider.NONE -> false
+    }
+}
 
 /**
  * Result of attempting to send an activate/deactivate broadcast to a VPN app.
@@ -44,12 +53,35 @@ class VpnController @Inject constructor(
     @param:ApplicationContext private val context: Context
 ) {
     fun getEnvironmentStatus(): VpnEnvironmentStatus {
+        val wireGuardInstalled = isAppInstalled(VpnProvider.WIREGUARD)
+        val wgTunnelInstalled = isAppInstalled(VpnProvider.WG_TUNNEL)
         return VpnEnvironmentStatus(
-            isWireGuardInstalled = isAppInstalled(VpnProvider.WIREGUARD),
+            isWireGuardInstalled = wireGuardInstalled,
             isWireGuardPermissionGranted = isWireGuardPermissionGranted(),
             isWireGuardPermissionDefined = isWireGuardPermissionDefined(),
-            isWgTunnelInstalled = isAppInstalled(VpnProvider.WG_TUNNEL)
+            isWireGuardBatteryUnrestricted = if (wireGuardInstalled) {
+                isBatteryOptimizationIgnored(VpnProvider.WIREGUARD)
+            } else {
+                null
+            },
+            isWgTunnelInstalled = wgTunnelInstalled,
+            isWgTunnelBatteryUnrestricted = if (wgTunnelInstalled) {
+                isBatteryOptimizationIgnored(VpnProvider.WG_TUNNEL)
+            } else {
+                null
+            }
         )
+    }
+
+    fun isBatteryOptimizationIgnored(provider: VpnProvider): Boolean? {
+        val packageName = packageNameFor(provider) ?: return null
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return null
+        return try {
+            pm.isIgnoringBatteryOptimizations(packageName)
+        } catch (e: Exception) {
+            Log.w(TAG, "Error checking battery optimization status for $packageName", e)
+            null
+        }
     }
 
     fun isAppInstalled(provider: VpnProvider): Boolean {
@@ -145,6 +177,21 @@ class VpnController @Inject constructor(
         }
     }
 
+    fun openVpnAppSettings(provider: VpnProvider): Boolean {
+        val packageName = packageNameFor(provider) ?: return false
+        return try {
+            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = Uri.fromParts("package", packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to open app settings for $packageName", e)
+            false
+        }
+    }
+
     fun openAppPermissionSettings() {
         try {
             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -159,6 +206,14 @@ class VpnController @Inject constructor(
 
     companion object {
         private const val TAG = "VpnController"
+
+        /**
+         * Combines [Intent.FLAG_INCLUDE_STOPPED_PACKAGES] (so broadcasts can wake stopped apps)
+         * with [Intent.FLAG_RECEIVER_FOREGROUND] (so Android dispatches on the foreground
+         * broadcast queue instead of deferring while the VPN app is cached).
+         */
+        const val DEFAULT_BROADCAST_FLAGS: Int =
+            Intent.FLAG_INCLUDE_STOPPED_PACKAGES or Intent.FLAG_RECEIVER_FOREGROUND
 
         const val WIREGUARD_PACKAGE = "com.wireguard.android"
         const val WIREGUARD_RECEIVER_CLASS = "com.wireguard.android.model.TunnelManager\$IntentReceiver"
@@ -231,5 +286,5 @@ data class VpnBroadcastSpec(
     val receiverClass: String,
     val action: String,
     val extras: Map<String, String>,
-    val flags: Int = Intent.FLAG_INCLUDE_STOPPED_PACKAGES
+    val flags: Int = VpnController.DEFAULT_BROADCAST_FLAGS
 )

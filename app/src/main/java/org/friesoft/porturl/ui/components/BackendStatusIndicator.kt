@@ -183,6 +183,8 @@ fun BackendStatusSheet(
     onDisconnectVpn: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenVpnApp: (VpnProvider) -> Unit,
+    onOpenVpnAppAndConnect: (VpnProvider) -> Unit = onOpenVpnApp,
+    onOpenVpnAppSettings: (VpnProvider) -> Unit = {},
     onOpenAppSettings: () -> Unit,
     onRefreshEnvironment: () -> Unit,
     onLocalNetworkPermissionGranted: () -> Unit
@@ -455,7 +457,9 @@ fun BackendStatusSheet(
                         }
                     },
                     onOpenAppSettings = onOpenAppSettings,
-                    onOpenVpnApp = onOpenVpnApp
+                    onOpenVpnApp = onOpenVpnApp,
+                    onOpenVpnAppAndConnect = onOpenVpnAppAndConnect,
+                    onOpenVpnAppSettings = onOpenVpnAppSettings
                 )
             }
 
@@ -529,13 +533,16 @@ fun BackendStatusSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VpnStatusBanner(
     message: VpnStatusMessage,
     vpnEnvironment: VpnEnvironmentStatus,
     onRequestWireGuardPermission: () -> Unit,
     onOpenAppSettings: () -> Unit,
-    onOpenVpnApp: (VpnProvider) -> Unit
+    onOpenVpnApp: (VpnProvider) -> Unit,
+    onOpenVpnAppAndConnect: (VpnProvider) -> Unit,
+    onOpenVpnAppSettings: (VpnProvider) -> Unit
 ) {
     val isWarning = message is VpnStatusMessage.PermissionMissing ||
         message is VpnStatusMessage.AppNotInstalled ||
@@ -575,10 +582,20 @@ private fun VpnStatusBanner(
             R.string.backend_status_vpn_app_not_installed,
             providerLabel(message.provider)
         )
-        is VpnStatusMessage.VpnDidNotConnect -> stringResource(
-            R.string.backend_status_vpn_did_not_connect,
-            providerLabel(message.provider)
-        )
+        is VpnStatusMessage.VpnDidNotConnect -> when {
+            message.vpnInterfaceActive -> stringResource(
+                R.string.backend_status_vpn_active_but_unreachable,
+                providerLabel(message.provider)
+            )
+            message.isBatteryOptimized || vpnEnvironment.isBatteryOptimized(message.provider) -> stringResource(
+                R.string.backend_status_vpn_battery_restricted,
+                providerLabel(message.provider)
+            )
+            else -> stringResource(
+                R.string.backend_status_vpn_did_not_connect,
+                providerLabel(message.provider)
+            )
+        }
         is VpnStatusMessage.Failed -> stringResource(R.string.backend_status_vpn_failed, message.detail)
     }
 
@@ -602,7 +619,7 @@ private fun VpnStatusBanner(
             )
             when (message) {
                 VpnStatusMessage.PermissionMissing -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (vpnEnvironment.isWireGuardPermissionDefined) {
                             TextButton(onClick = onRequestWireGuardPermission) {
                                 Text(stringResource(R.string.settings_vpn_wireguard_permission_button))
@@ -614,16 +631,35 @@ private fun VpnStatusBanner(
                     }
                 }
                 is VpnStatusMessage.VpnDidNotConnect -> {
-                    TextButton(onClick = { onOpenVpnApp(message.provider) }) {
-                        Text(
-                            stringResource(
-                                if (message.provider == VpnProvider.WIREGUARD) {
-                                    R.string.settings_vpn_open_wireguard
-                                } else {
-                                    R.string.settings_vpn_open_wg_tunnel
-                                }
-                            )
-                        )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!message.vpnInterfaceActive) {
+                            TextButton(onClick = { onOpenVpnAppAndConnect(message.provider) }) {
+                                Text(
+                                    stringResource(
+                                        if (message.provider == VpnProvider.WIREGUARD) {
+                                            R.string.settings_vpn_open_wireguard_and_connect
+                                        } else {
+                                            R.string.settings_vpn_open_wg_tunnel_and_connect
+                                        }
+                                    )
+                                )
+                            }
+                            TextButton(onClick = { onOpenVpnAppSettings(message.provider) }) {
+                                Text(stringResource(R.string.settings_vpn_battery_settings_button))
+                            }
+                        } else {
+                            TextButton(onClick = { onOpenVpnApp(message.provider) }) {
+                                Text(
+                                    stringResource(
+                                        if (message.provider == VpnProvider.WIREGUARD) {
+                                            R.string.settings_vpn_open_wireguard
+                                        } else {
+                                            R.string.settings_vpn_open_wg_tunnel
+                                        }
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
                 else -> Unit

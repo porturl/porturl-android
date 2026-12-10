@@ -45,7 +45,11 @@ sealed interface VpnStatusMessage {
     data class ManualDeactivated(val provider: VpnProvider, val tunnelName: String?) : VpnStatusMessage
     data object PermissionMissing : VpnStatusMessage
     data class AppNotInstalled(val provider: VpnProvider) : VpnStatusMessage
-    data class VpnDidNotConnect(val provider: VpnProvider) : VpnStatusMessage
+    data class VpnDidNotConnect(
+        val provider: VpnProvider,
+        val vpnInterfaceActive: Boolean = false,
+        val isBatteryOptimized: Boolean = false
+    ) : VpnStatusMessage
     data class Failed(val detail: String) : VpnStatusMessage
 }
 
@@ -141,4 +145,21 @@ fun shouldAutoActivateVpn(
     return true
 }
 
+/**
+ * Pure policy deciding whether returning to foreground should clear the auto-VPN cooldown.
+ * Resets immediately if the user just launched the VPN app or the previous attempt failed
+ * to connect, so switching to WireGuard to wake it and returning retries without delay.
+ */
+fun shouldResetAutoVpnCooldownOnForeground(
+    backgroundedDurationMs: Long?,
+    previousVpnMessage: VpnStatusMessage?,
+    returnedFromVpnApp: Boolean,
+    foregroundResetThresholdMs: Long = FOREGROUND_COOLDOWN_RESET_MS
+): Boolean {
+    if (returnedFromVpnApp) return true
+    if (previousVpnMessage is VpnStatusMessage.VpnDidNotConnect) return true
+    return backgroundedDurationMs != null && backgroundedDurationMs >= foregroundResetThresholdMs
+}
+
 const val AUTO_VPN_COOLDOWN_MS: Long = 60_000L
+const val FOREGROUND_COOLDOWN_RESET_MS: Long = 10_000L

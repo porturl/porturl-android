@@ -39,7 +39,9 @@ class VpnControllerTest {
         assertEquals(VpnController.WIREGUARD_RECEIVER_CLASS, upSpec.receiverClass)
         assertEquals(VpnController.WIREGUARD_ACTION_SET_TUNNEL_UP, upSpec.action)
         assertEquals(mapOf("tunnel" to "home-vpn"), upSpec.extras)
-        assertEquals(android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES, upSpec.flags)
+        assertEquals(VpnController.DEFAULT_BROADCAST_FLAGS, upSpec.flags)
+        assertTrue((upSpec.flags and android.content.Intent.FLAG_INCLUDE_STOPPED_PACKAGES) != 0)
+        assertTrue((upSpec.flags and android.content.Intent.FLAG_RECEIVER_FOREGROUND) != 0)
 
         val downSpec = VpnController.buildBroadcastSpec(valid, activate = false)
         assertNotNull(downSpec)
@@ -61,11 +63,29 @@ class VpnControllerTest {
         assertEquals(VpnController.WG_TUNNEL_RECEIVER_CLASS, primaryUp.receiverClass)
         assertEquals(VpnController.WG_TUNNEL_ACTION_START_TUNNEL, primaryUp.action)
         assertEquals(mapOf("key" to "my-key"), primaryUp.extras)
+        assertEquals(VpnController.DEFAULT_BROADCAST_FLAGS, primaryUp.flags)
 
         val named = VpnConfig(provider = VpnProvider.WG_TUNNEL, tunnelName = " lab ", wgTunnelKey = "my-key")
         val namedDown = VpnController.buildBroadcastSpec(named, activate = false)
         assertNotNull(namedDown)
         assertEquals(VpnController.WG_TUNNEL_ACTION_STOP_TUNNEL, namedDown!!.action)
         assertEquals(mapOf("key" to "my-key", "tunnelName" to "lab"), namedDown.extras)
+    }
+
+    @Test
+    fun `VpnEnvironmentStatus reports battery optimization per provider`() {
+        val optimized = VpnEnvironmentStatus(
+            isWireGuardInstalled = true,
+            isWireGuardBatteryUnrestricted = false,
+            isWgTunnelInstalled = true,
+            isWgTunnelBatteryUnrestricted = true
+        )
+        assertTrue(optimized.isBatteryOptimized(VpnProvider.WIREGUARD))
+        assertFalse(optimized.isBatteryOptimized(VpnProvider.WG_TUNNEL))
+        assertFalse(optimized.isBatteryOptimized(VpnProvider.NONE))
+
+        val unknown = VpnEnvironmentStatus()
+        assertFalse(unknown.isBatteryOptimized(VpnProvider.WIREGUARD))
+        assertFalse(unknown.isBatteryOptimized(VpnProvider.WG_TUNNEL))
     }
 }

@@ -91,6 +91,7 @@ class SettingsViewModel @Inject constructor(
         )
 
     val vpnEnvironment: StateFlow<VpnEnvironmentStatus> = connectivityMonitor.vpnEnvironment
+    val backendStatus: StateFlow<org.friesoft.porturl.data.network.BackendStatus> = connectivityMonitor.status
 
     private val _isAdmin = MutableStateFlow(false)
     val isAdmin: StateFlow<Boolean> = _isAdmin.asStateFlow()
@@ -422,15 +423,19 @@ class SettingsViewModel @Inject constructor(
 
     fun testVpnConnect(config: VpnConfig) {
         viewModelScope.launch {
-            settingsRepository.saveVpnConfig(config)
-            connectivityMonitor.activateVpnManually(config)
+            connectivityMonitor.withVpnOperationGuard {
+                settingsRepository.saveVpnConfig(config)
+                connectivityMonitor.activateVpnManually(config)
+            }
         }
     }
 
     fun testVpnDisconnect(config: VpnConfig) {
         viewModelScope.launch {
-            settingsRepository.saveVpnConfig(config)
-            connectivityMonitor.deactivateVpnManually(config)
+            connectivityMonitor.withVpnOperationGuard {
+                settingsRepository.saveVpnConfig(config)
+                connectivityMonitor.deactivateVpnManually(config)
+            }
         }
     }
 
@@ -439,7 +444,22 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun openVpnApp(provider: VpnProvider) {
+        connectivityMonitor.markOpeningVpnApp()
         vpnController.openVpnApp(provider)
+    }
+
+    fun openVpnAppAndConnect(provider: VpnProvider, config: VpnConfig) {
+        viewModelScope.launch {
+            connectivityMonitor.withVpnOperationGuard {
+                settingsRepository.saveVpnConfig(config)
+                connectivityMonitor.openVpnAppAndConnect(provider, config)
+            }
+        }
+    }
+
+    fun openVpnAppSettings(provider: VpnProvider) {
+        connectivityMonitor.markOpeningVpnApp()
+        vpnController.openVpnAppSettings(provider)
     }
 
     fun openAppPermissionSettings() {
