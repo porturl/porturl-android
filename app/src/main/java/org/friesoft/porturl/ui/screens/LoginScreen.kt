@@ -30,6 +30,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -39,6 +40,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -67,7 +71,7 @@ private val LoginWorkingAmber = Color(0xFFF59E0B)
  * The login screen of the application.
  *
  * This screen is the entry point for unauthenticated users. It provides options
- * to log in via SSO or to configure the application's backend settings.
+ * to log in via SSO, try the offline Demo Mode, or configure the application's backend settings.
  * It observes the authentication state from the [AuthViewModel] and automatically
  * navigates to the application list upon successful login.
  */
@@ -82,7 +86,7 @@ fun LoginScreen(
     onActivateVpn: () -> Unit = {},
     onRetryBackendCheck: () -> Unit = {}
 ) {
-    val authState by authViewModel.authState.collectAsStateWithLifecycle()
+    val isAuthenticated by authViewModel.isAuthenticated.collectAsStateWithLifecycle()
     val loginErrorResId by authViewModel.loginError.collectAsStateWithLifecycle()
     val isBackendUrlValid by authViewModel.isBackendUrlValid.collectAsStateWithLifecycle()
     val configuredBackendUrl by authViewModel.backendUrl.collectAsStateWithLifecycle()
@@ -111,10 +115,10 @@ fun LoginScreen(
         }
     }
 
-    // This effect runs whenever the authState changes.
-    // If the user becomes authorized, it navigates them to the main app screen.
-    LaunchedEffect(authState) {
-        if (authState.isAuthorized) {
+    // This effect runs whenever authentication state changes.
+    // If the user becomes authorized (SSO or Demo Mode), it navigates them to the main app screen.
+    LaunchedEffect(isAuthenticated) {
+        if (isAuthenticated) {
             navigator.navigate(Routes.AppList)
         }
     }
@@ -139,6 +143,7 @@ fun LoginScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally
@@ -286,6 +291,25 @@ fun LoginScreen(
             ) {
                 Text(stringResource(id = R.string.login_sso_button))
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            OutlinedButton(
+                onClick = { authViewModel.enterDemoMode() },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(stringResource(id = R.string.login_try_demo_button))
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = stringResource(id = R.string.login_try_demo_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

@@ -27,11 +27,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudQueue
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.VpnLock
@@ -187,9 +189,29 @@ fun BackendStatusSheet(
     onOpenVpnAppSettings: (VpnProvider) -> Unit = {},
     onOpenAppSettings: () -> Unit,
     onRefreshEnvironment: () -> Unit,
-    onLocalNetworkPermissionGranted: () -> Unit
+    onLocalNetworkPermissionGranted: () -> Unit,
+    isDemoMode: Boolean = false,
+    onResetDemoData: () -> Unit = {},
+    onExitDemoMode: () -> Unit = {}
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    if (isDemoMode) {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+        ) {
+            DemoStatusSheetContent(
+                showOpenSettingsButton = showOpenSettingsButton,
+                onDismiss = onDismiss,
+                onResetDemoData = onResetDemoData,
+                onExitDemoMode = onExitDemoMode,
+                onOpenSettings = onOpenSettings
+            )
+        }
+        return
+    }
+
     val isInProgress = status.state == ReachabilityState.CHECKING ||
         status.state == ReachabilityState.ACTIVATING_VPN
 
@@ -731,4 +753,126 @@ private fun providerLabel(provider: VpnProvider): String = when (provider) {
     VpnProvider.NONE -> stringResource(R.string.settings_vpn_provider_none)
     VpnProvider.WIREGUARD -> stringResource(R.string.settings_vpn_provider_wireguard)
     VpnProvider.WG_TUNNEL -> stringResource(R.string.settings_vpn_provider_wg_tunnel)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DemoStatusSheetContent(
+    showOpenSettingsButton: Boolean,
+    onDismiss: () -> Unit,
+    onResetDemoData: () -> Unit,
+    onExitDemoMode: () -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = StatusReachableGreen.copy(alpha = 0.16f),
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Science,
+                        contentDescription = null,
+                        tint = StatusReachableGreen,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = stringResource(R.string.demo_status_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = stringResource(R.string.demo_status_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        OutlinedCard(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.outlinedCardColors(
+                containerColor = MaterialTheme.colorScheme.surface
+            ),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Text(
+                text = stringResource(R.string.demo_status_description),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(14.dp)
+            )
+        }
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = {
+                    onResetDemoData()
+                    onDismiss()
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.demo_reset_data_button))
+            }
+
+            Button(
+                onClick = {
+                    onDismiss()
+                    onExitDemoMode()
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.demo_exit_mode_button))
+            }
+
+            if (showOpenSettingsButton) {
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenSettings()
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.backend_status_open_settings))
+                }
+            }
+        }
+    }
 }

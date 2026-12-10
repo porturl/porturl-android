@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
+import org.friesoft.porturl.data.demo.DemoModeManager
 import org.friesoft.porturl.data.model.VpnConfig
 import org.friesoft.porturl.data.model.VpnProvider
 import org.friesoft.porturl.data.repository.ConfigRepository
@@ -51,6 +52,7 @@ class BackendConnectivityMonitor @Inject constructor(
     private val configRepository: ConfigRepository,
     private val settingsRepository: SettingsRepository,
     private val vpnController: VpnController,
+    private val demoModeManager: DemoModeManager,
     @param:Named("probe_client") private val probeOkHttpClient: OkHttpClient,
     @param:Named("unauthenticated_client") private val unauthenticatedOkHttpClient: OkHttpClient,
     @param:Named("authenticated_client") private val authenticatedOkHttpClient: OkHttpClient
@@ -127,14 +129,66 @@ class BackendConnectivityMonitor @Inject constructor(
         }
     }
 
+    private fun applyDemoReachableStatus() {
+        _status.update {
+            it.copy(
+                state = ReachabilityState.REACHABLE,
+                backendUrl = DemoModeManager.DEMO_BACKEND_URL,
+                backendVersion = DemoModeManager.DEMO_VERSION,
+                latencyMs = 1L,
+                lastCheckedAtMs = System.currentTimeMillis(),
+                unreachableReason = UnreachableReason.NONE,
+                errorDetail = null,
+                vpnMessage = null
+            )
+        }
+    }
+
     private fun observeSettings() {
+        scope.launch {
+            var wasDemo = false
+            demoModeManager.isDemoMode
+                .collect { isDemo ->
+                    if (isDemo) {
+                        wasDemo = true
+                        synchronized(probeLock) {
+                            probeJob?.cancel()
+                            probeJob = null
+                        }
+                        lastAutoVpnAttemptMs = null
+                        applyDemoReachableStatus()
+                    } else if (wasDemo) {
+                        wasDemo = false
+                        val realUrl = settingsRepository.getBackendUrlBlocking()
+                        lastAutoVpnAttemptMs = null
+                        _status.update {
+                            it.copy(
+                                state = ReachabilityState.UNKNOWN,
+                                backendUrl = realUrl,
+                                backendVersion = null,
+                                latencyMs = null,
+                                unreachableReason = UnreachableReason.NONE,
+                                errorDetail = null,
+                                vpnMessage = null
+                            )
+                        }
+                        if (isAppInForeground.get()) {
+                            scheduleGuardedCheck(allowAutoVpn = false, resetCooldown = true)
+                        }
+                    }
+                }
+        }
+
         scope.launch {
             settingsRepository.backendUrl
                 .distinctUntilChanged()
                 .collect { url ->
+                    val isInitialEmission = !hasSeenInitialBackendUrl.getAndSet(true)
+                    if (demoModeManager.isDemoMode.value) {
+                        return@collect
+                    }
                     val previousUrl = _status.value.backendUrl
                     _status.update { it.copy(backendUrl = url) }
-                    val isInitialEmission = !hasSeenInitialBackendUrl.getAndSet(true)
                     if (isInitialEmission && previousUrl == url) {
                         return@collect
                     }
@@ -154,7 +208,7 @@ class BackendConnectivityMonitor @Inject constructor(
                     val isInitialEmission = !hasSeenInitialVpnConfig.getAndSet(true)
                     initialVpnConfigLoaded.complete(normalized)
 
-                    if (isVpnOperationActive()) {
+                    if (demoModeManager.isDemoMode.value || isVpnOperationActive()) {
                         return@collect
                     }
 
@@ -289,6 +343,10 @@ class BackendConnectivityMonitor @Inject constructor(
 
     fun onForeground() {
         val wasForeground = isAppInForeground.getAndSet(true)
+        if (demoModeManager.isDemoMode.value) {
+            applyDemoReachableStatus()
+            return
+        }
         refreshVpnEnvironment()
         refreshNetworkSnapshot()
         if (!wasForeground) {
@@ -323,6 +381,9 @@ class BackendConnectivityMonitor @Inject constructor(
         _status.update {
             it.copy(isLocalNetworkPermissionGranted = isLocalNetworkPermissionGranted(context))
         }
+        if (demoModeManager.isDemoMode.value) {
+            return
+        }
         val wireGuardPermissionJustGranted = !previousEnv.isWireGuardPermissionGranted &&
             newEnv.isWireGuardPermissionGranted
         val wireGuardBatteryJustUnrestricted = previousEnv.isWireGuardBatteryUnrestricted == false &&
@@ -347,6 +408,9 @@ class BackendConnectivityMonitor @Inject constructor(
         initialVpnConfigLoaded.complete(normalized)
         lastAutoVpnAttemptMs = null
         refreshVpnEnvironment()
+        if (demoModeManager.isDemoMode.value) {
+            return
+        }
         if (normalized.autoConnect &&
             normalized.isConfigured &&
             isAppInForeground.get() &&
@@ -358,6 +422,10 @@ class BackendConnectivityMonitor @Inject constructor(
     }
 
     fun checkNow(allowAutoVpn: Boolean = true, resetCooldown: Boolean = false) {
+        if (demoModeManager.isDemoMode.value) {
+            applyDemoReachableStatus()
+            return
+        }
         if (resetCooldown) {
             lastAutoVpnAttemptMs = null
         }
@@ -369,6 +437,10 @@ class BackendConnectivityMonitor @Inject constructor(
      * suspending until the probe finishes and returning whether the backend is reachable.
      */
     suspend fun checkNowAndAwait(allowAutoVpn: Boolean = true, resetCooldown: Boolean = false): Boolean {
+        if (demoModeManager.isDemoMode.value) {
+            applyDemoReachableStatus()
+            return true
+        }
         if (resetCooldown) {
             lastAutoVpnAttemptMs = null
         }
@@ -395,6 +467,9 @@ class BackendConnectivityMonitor @Inject constructor(
     }
 
     fun activateVpnManually(overrideConfig: VpnConfig? = null) {
+        if (demoModeManager.isDemoMode.value) {
+            return
+        }
         val snapshotConfig = (overrideConfig ?: currentVpnConfig.get())?.normalized()
         launchVpnOperation {
             val config = snapshotConfig ?: awaitVpnConfig().normalized()
@@ -408,6 +483,9 @@ class BackendConnectivityMonitor @Inject constructor(
      * activation broadcast and waits for backend connectivity to recover.
      */
     fun openVpnAppAndConnect(provider: VpnProvider, overrideConfig: VpnConfig? = null): Boolean {
+        if (demoModeManager.isDemoMode.value) {
+            return false
+        }
         val snapshotConfig = (overrideConfig ?: currentVpnConfig.get())?.normalized()
         if (snapshotConfig != null && (snapshotConfig.provider != provider || !snapshotConfig.isConfigured)) {
             return false
@@ -451,6 +529,9 @@ class BackendConnectivityMonitor @Inject constructor(
     }
 
     fun deactivateVpnManually(overrideConfig: VpnConfig? = null) {
+        if (demoModeManager.isDemoMode.value) {
+            return
+        }
         val snapshotConfig = (overrideConfig ?: currentVpnConfig.get())?.normalized()
         launchVpnOperation {
             val config = snapshotConfig ?: awaitVpnConfig().normalized()
@@ -487,6 +568,9 @@ class BackendConnectivityMonitor @Inject constructor(
         allowAutoVpn: Boolean = true,
         resetCooldown: Boolean = false
     ) {
+        if (demoModeManager.isDemoMode.value) {
+            return
+        }
         synchronized(probeLock) {
             if (isVpnOperationActive()) {
                 return
@@ -528,6 +612,10 @@ class BackendConnectivityMonitor @Inject constructor(
     }
 
     private suspend fun runProbe(allowAutoVpn: Boolean) {
+        if (demoModeManager.isDemoMode.value) {
+            applyDemoReachableStatus()
+            return
+        }
         refreshNetworkSnapshot()
         val localPermGranted = isLocalNetworkPermissionGranted(context)
         val url = _status.value.backendUrl.ifBlank { settingsRepository.getBackendUrlBlocking() }
@@ -639,6 +727,10 @@ class BackendConnectivityMonitor @Inject constructor(
         fallbackDetail: String? = _status.value.errorDetail,
         skipInitialBroadcast: Boolean = false
     ) {
+        if (demoModeManager.isDemoMode.value) {
+            applyDemoReachableStatus()
+            return
+        }
         val url = _status.value.backendUrl.ifBlank { settingsRepository.getBackendUrlBlocking() }
         val wasReachable = _status.value.state == ReachabilityState.REACHABLE
         val wasVpnActiveBeforeBroadcast = isVpnCurrentlyActive()
@@ -647,6 +739,11 @@ class BackendConnectivityMonitor @Inject constructor(
         val actionResult = if (skipInitialBroadcast) {
             VpnActionResult.Sent
         } else {
+            if (demoModeManager.isDemoMode.value) {
+                vpnActivatedSignal.set(null)
+                applyDemoReachableStatus()
+                return
+            }
             vpnController.activateTunnel(config)
         }
 
@@ -678,6 +775,11 @@ class BackendConnectivityMonitor @Inject constructor(
                     // running, the first broadcast can wake the process while its TunnelManager is
                     // still loading; if no VPN interface is active (or a transient signal dropped),
                     // reset the wait signal and send a follow-up idempotent broadcast once warm.
+                    if (demoModeManager.isDemoMode.value) {
+                        vpnActivatedSignal.set(null)
+                        applyDemoReachableStatus()
+                        return
+                    }
                     refreshNetworkSnapshot()
                     if (!isVpnCurrentlyActive()) {
                         Log.i(
@@ -685,6 +787,11 @@ class BackendConnectivityMonitor @Inject constructor(
                             "VPN interface not active after ${VPN_INITIAL_WAIT_MS}ms; sending follow-up broadcast to ${config.provider}"
                         )
                         signal = CompletableDeferred<Unit>().also { vpnActivatedSignal.set(it) }
+                        if (demoModeManager.isDemoMode.value) {
+                            vpnActivatedSignal.set(null)
+                            applyDemoReachableStatus()
+                            return
+                        }
                         vpnController.activateTunnel(config)
                         withTimeoutOrNull(VPN_RETRY_WAIT_MS) {
                             signal.await()

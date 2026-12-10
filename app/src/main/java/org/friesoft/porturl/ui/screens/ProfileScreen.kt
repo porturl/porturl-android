@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.friesoft.porturl.R
+import org.friesoft.porturl.data.demo.DemoPersona
 import org.friesoft.porturl.ui.components.PortUrlTopAppBar
 import org.friesoft.porturl.ui.components.UserAvatar
 import org.friesoft.porturl.ui.components.displayName
@@ -38,6 +39,8 @@ fun ProfileScreen(
 ) {
     val currentUser by authViewModel.currentUser.collectAsStateWithLifecycle()
     val userRoles by authViewModel.userRoles.collectAsStateWithLifecycle()
+    val isDemoMode by authViewModel.isDemoMode.collectAsStateWithLifecycle()
+    val demoPersona by authViewModel.demoPersona.collectAsStateWithLifecycle()
     val backendUrl by settingsViewModel.backendUrl.collectAsStateWithLifecycle(
         initialValue = org.friesoft.porturl.data.repository.SettingsRepository.DEFAULT_BACKEND_URL
     )
@@ -124,9 +127,53 @@ fun ProfileScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(48.dp))
+                if (isDemoMode) {
+                    Spacer(modifier = Modifier.height(28.dp))
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.demo_persona_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = stringResource(R.string.demo_persona_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                SegmentedButton(
+                                    selected = demoPersona == DemoPersona.ADMIN,
+                                    onClick = { authViewModel.switchDemoPersona(DemoPersona.ADMIN) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                                ) {
+                                    Text(stringResource(R.string.demo_persona_admin))
+                                }
+                                SegmentedButton(
+                                    selected = demoPersona == DemoPersona.STANDARD_USER,
+                                    onClick = { authViewModel.switchDemoPersona(DemoPersona.STANDARD_USER) },
+                                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                                ) {
+                                    Text(stringResource(R.string.demo_persona_user))
+                                }
+                            }
+                        }
+                    }
+                }
 
-                // Logout Button
+                Spacer(modifier = Modifier.height(32.dp))
+
+                // Logout / Exit Demo Button
                 Button(
                     onClick = { authViewModel.logout(logoutLauncher) },
                     modifier = Modifier.fillMaxWidth(),
@@ -137,7 +184,11 @@ fun ProfileScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.logout_description))
+                    Text(
+                        stringResource(
+                            if (isDemoMode) R.string.demo_exit_mode_button else R.string.logout_description
+                        )
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(48.dp))

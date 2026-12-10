@@ -17,6 +17,7 @@ import net.openid.appauth.EndSessionRequest
 import net.openid.appauth.ResponseTypeValues
 import net.openid.appauth.TokenResponse
 import net.openid.appauth.connectivity.ConnectionBuilder
+import org.friesoft.porturl.data.demo.DemoModeManager
 import org.friesoft.porturl.data.repository.ConfigRepository
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -33,7 +34,8 @@ class AuthService @Inject constructor(
     private val sessionExpiredNotifier: SessionExpiredNotifier,
     private val authStateManager: AuthStateManager,
     private val appAuthConfiguration: AppAuthConfiguration,
-    private val connectionBuilder: ConnectionBuilder
+    private val connectionBuilder: ConnectionBuilder,
+    private val demoModeManager: DemoModeManager
 ) {
     private val authService = AuthorizationService(context, appAuthConfiguration)
 
@@ -122,6 +124,10 @@ class AuthService @Inject constructor(
      * bypassing AppAuth's automatic expiration check.
      */
     suspend fun forceTokenRefresh() {
+        if (demoModeManager.isDemoMode.value) {
+            return
+        }
+
         val state = authStateManager.current
         val refreshToken = state.refreshToken
 

@@ -68,7 +68,9 @@ class ConfigRepository @Inject constructor(
     // It's important this Retrofit instance does NOT have the AuthInterceptor
     @param:Named("unauthenticated_retrofit") private val retrofit: Retrofit,
     @param:Named("probe_client") private val probeOkHttpClient: OkHttpClient,
-    private val json: Json
+    private val json: Json,
+    private val demoModeManager: org.friesoft.porturl.data.demo.DemoModeManager,
+    private val demoBackendStore: org.friesoft.porturl.data.demo.DemoBackendStore
 ) {
     // Lazy create the service
     private val configService: ConfigService by lazy {
@@ -76,6 +78,9 @@ class ConfigRepository @Inject constructor(
     }
 
     suspend fun getAppConfig(): AppConfig {
+        if (demoModeManager.isDemoMode.value) {
+            return demoBackendStore.getAppConfigSnapshot()
+        }
         return configService.getAppConfig()
     }
 
@@ -97,6 +102,12 @@ class ConfigRepository @Inject constructor(
      * returning the parsed [AppConfig] and latency or a classified failure reason.
      */
     suspend fun probeBackend(url: String): org.friesoft.porturl.data.network.BackendProbeResult {
+        if (demoModeManager.isDemoMode.value) {
+            return org.friesoft.porturl.data.network.BackendProbeResult.Success(
+                config = demoBackendStore.getAppConfigSnapshot(),
+                latencyMs = 1L
+            )
+        }
         val startNs = System.nanoTime()
         return try {
             val trimmed = url.trim()
