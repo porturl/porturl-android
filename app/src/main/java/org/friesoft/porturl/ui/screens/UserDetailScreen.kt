@@ -236,24 +236,26 @@ fun UserDetailContent(
                     }
                 }
 
-                item {
-                    Text(
-                        text = stringResource(R.string.user_permissions_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                }
-
-                items(uiState.allApplications) { appWithRoles ->
-                    appWithRoles.application?.let { app ->
-                        AppPermissionItem(
-                            app = app,
-                            availableRoles = appWithRoles.availableRoles ?: emptyList(),
-                            hasAccess = viewModel.hasAccess(app),
-                            onAccessToggle = { isChecked -> viewModel.toggleAccess(app, isChecked) },
-                            hasRole = { role -> viewModel.hasRole(app, role) },
-                            onRoleToggle = { role, isChecked -> viewModel.toggleRole(app, role, isChecked) }
+                if (user != null) {
+                    item {
+                        Text(
+                            text = stringResource(R.string.user_permissions_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(vertical = 8.dp)
                         )
+                    }
+
+                    items(uiState.allApplications) { appWithRoles ->
+                        appWithRoles.application?.let { app ->
+                            AppPermissionItem(
+                                app = app,
+                                availableRoles = appWithRoles.availableRoles ?: emptyList(),
+                                hasAccess = viewModel.hasAccess(app),
+                                onAccessToggle = { isChecked -> viewModel.toggleAccess(app, isChecked) },
+                                hasRole = { role -> viewModel.hasRole(app, role) },
+                                onRoleToggle = { role, isChecked -> viewModel.toggleRole(app, role, isChecked) }
+                            )
+                        }
                     }
                 }
             }

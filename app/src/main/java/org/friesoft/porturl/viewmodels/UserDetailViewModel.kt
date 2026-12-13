@@ -204,27 +204,39 @@ class UserDetailViewModel @Inject constructor(
     }
 
     private fun assignRole(app: Application, role: String) {
+        val loadedUserId = _uiState.value.user?.id ?: return
+        if (loadedUserId != userId) return
         viewModelScope.launch {
             try {
                 val appId = app.id ?: return@launch
-                userRepository.assignRole(appId, userId, role)
-                val newRoles = userRepository.getUserRoles(userId)
-                _uiState.value = _uiState.value.copy(userRoles = newRoles)
+                userRepository.assignRole(appId, loadedUserId, role)
+                val newRoles = userRepository.getUserRoles(loadedUserId)
+                if (loadedUserId == userId) {
+                    _uiState.update { it.copy(userRoles = newRoles) }
+                }
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(error = e.message)
+                if (loadedUserId == userId) {
+                    _uiState.update { it.copy(error = e.message) }
+                }
             }
         }
     }
 
     private fun unassignRole(app: Application, role: String) {
+        val loadedUserId = _uiState.value.user?.id ?: return
+        if (loadedUserId != userId) return
         viewModelScope.launch {
             try {
                 val appId = app.id ?: return@launch
-                userRepository.unassignRole(appId, userId, role)
-                val newRoles = userRepository.getUserRoles(userId)
-                _uiState.value = _uiState.value.copy(userRoles = newRoles)
+                userRepository.unassignRole(appId, loadedUserId, role)
+                val newRoles = userRepository.getUserRoles(loadedUserId)
+                if (loadedUserId == userId) {
+                    _uiState.update { it.copy(userRoles = newRoles) }
+                }
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(error = e.message)
+                if (loadedUserId == userId) {
+                    _uiState.update { it.copy(error = e.message) }
+                }
             }
         }
     }
