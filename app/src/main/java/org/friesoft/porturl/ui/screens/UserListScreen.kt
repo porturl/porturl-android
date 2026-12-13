@@ -85,17 +85,12 @@ fun UserListScreen(
         }
     }
 
-    val passwordEmailSentMessage = userDetailUiState.passwordEmailSentTo?.let {
-        stringResource(R.string.password_email_sent, it)
-    }
-    LaunchedEffect(isExpanded, userDetailUiState.passwordEmailSentTo) {
+    val passwordEmailSentMessage = stringResource(R.string.password_email_sent)
+    LaunchedEffect(isExpanded, userDetailUiState.passwordEmailSentEventId) {
         if (isExpanded) {
-            val message = passwordEmailSentMessage ?: return@LaunchedEffect
-            try {
-                snackbarHostState.showSnackbar(message)
-            } finally {
-                userDetailViewModel.clearPasswordEmailSent()
-            }
+            val eventId = userDetailUiState.passwordEmailSentEventId ?: return@LaunchedEffect
+            snackbarHostState.showSnackbar(passwordEmailSentMessage)
+            userDetailViewModel.clearPasswordEmailSent(eventId)
         }
     }
 

@@ -15,6 +15,7 @@ import org.friesoft.porturl.client.model.User
 import org.friesoft.porturl.data.repository.ApplicationRepository
 import org.friesoft.porturl.data.repository.ImageRepository
 import org.friesoft.porturl.data.repository.UserRepository
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 
 @HiltViewModel
@@ -25,6 +26,7 @@ class UserDetailViewModel @Inject constructor(
 ) : ViewModel() {
 
     private var userId: Long = -1
+    private val nextEventId = AtomicLong(0L)
 
     data class UiState(
         val user: User? = null,
@@ -33,8 +35,8 @@ class UserDetailViewModel @Inject constructor(
         val isLoading: Boolean = false,
         val isSaving: Boolean = false,
         val sendingPasswordEmailUserIds: Set<Long> = emptySet(),
-        /** Email address the password email was just sent to (one-shot UI event). */
-        val passwordEmailSentTo: String? = null,
+        /** Monotonic event ID emitted when a password email send succeeds (one-shot UI event). */
+        val passwordEmailSentEventId: Long? = null,
         val error: String? = null
     ) {
         val isSendingPasswordEmail: Boolean
@@ -57,7 +59,7 @@ class UserDetailViewModel @Inject constructor(
                 it.copy(
                     user = null,
                     userRoles = emptyList(),
-                    passwordEmailSentTo = null,
+                    passwordEmailSentEventId = null,
                     error = null
                 )
             }
@@ -69,8 +71,14 @@ class UserDetailViewModel @Inject constructor(
         _uiState.update { it.copy(error = null) }
     }
 
-    fun clearPasswordEmailSent() {
-        _uiState.update { it.copy(passwordEmailSentTo = null) }
+    fun clearPasswordEmailSent(eventId: Long) {
+        _uiState.update { state ->
+            if (state.passwordEmailSentEventId == eventId) {
+                state.copy(passwordEmailSentEventId = null)
+            } else {
+                state
+            }
+        }
     }
 
     /**
@@ -96,7 +104,7 @@ class UserDetailViewModel @Inject constructor(
                     if (state.user?.id == targetId) {
                         state.copy(
                             sendingPasswordEmailUserIds = remaining,
-                            passwordEmailSentTo = currentUser.email.orEmpty()
+                            passwordEmailSentEventId = nextEventId.incrementAndGet()
                         )
                     } else {
                         state.copy(sendingPasswordEmailUserIds = remaining)
