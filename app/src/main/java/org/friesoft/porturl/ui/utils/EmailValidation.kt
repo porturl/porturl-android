@@ -1,6 +1,6 @@
 package org.friesoft.porturl.ui.utils
 
-private val EMAIL_PATTERN = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
+private val EMAIL_PATTERN = Regex("^(?:\"(?:[^\"\\\\\\r\\n]|\\\\.)+\"|[^\\s@\"]+)@[^\\s@]+\\.[^\\s@]+$")
 
 /**
  * Basic email syntax check, aligned with the backend and web client validation.

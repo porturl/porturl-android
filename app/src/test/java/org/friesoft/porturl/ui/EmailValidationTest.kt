@@ -11,6 +11,7 @@ class EmailValidationTest {
     fun acceptsValidEmail() {
         assertTrue(isValidEmail("alice@example.com"))
         assertTrue(isValidEmail("  alice@example.com  "))
+        assertTrue(isValidEmail("\"alice smith\"@example.com"))
     }
 
     @Test
@@ -20,5 +21,6 @@ class EmailValidationTest {
         assertFalse(isValidEmail("alice"))
         assertFalse(isValidEmail("alice@example"))
         assertFalse(isValidEmail("ali ce@example.com"))
+        assertFalse(isValidEmail("\"\"@example.com"))
     }
 }

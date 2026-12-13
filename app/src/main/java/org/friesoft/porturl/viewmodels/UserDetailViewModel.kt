@@ -7,6 +7,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.friesoft.porturl.client.model.Application
 import org.friesoft.porturl.client.model.ApplicationWithRolesDto
@@ -31,11 +32,14 @@ class UserDetailViewModel @Inject constructor(
         val allApplications: List<ApplicationWithRolesDto> = emptyList(),
         val isLoading: Boolean = false,
         val isSaving: Boolean = false,
-        val isSendingPasswordEmail: Boolean = false,
+        val sendingPasswordEmailUserIds: Set<Long> = emptySet(),
         /** Email address the password email was just sent to (one-shot UI event). */
         val passwordEmailSentTo: String? = null,
         val error: String? = null
-    )
+    ) {
+        val isSendingPasswordEmail: Boolean
+            get() = user?.id != null && user.id in sendingPasswordEmailUserIds
+    }
 
     private val _uiState = MutableStateFlow(UiState())
     val uiState: StateFlow<UiState> = _uiState.asStateFlow()
@@ -43,19 +47,30 @@ class UserDetailViewModel @Inject constructor(
     fun loadUser(userIdStr: String) {
         val id = userIdStr.toLongOrNull()
         if (id == null) {
-            _uiState.value = _uiState.value.copy(error = "Invalid User ID")
+            _uiState.update { it.copy(error = "Invalid User ID") }
             return
         }
+        val switchingUser = this.userId != id
         this.userId = id
-        loadData()
+        if (switchingUser) {
+            _uiState.update {
+                it.copy(
+                    user = null,
+                    userRoles = emptyList(),
+                    passwordEmailSentTo = null,
+                    error = null
+                )
+            }
+        }
+        loadData(id)
     }
 
     fun clearError() {
-        _uiState.value = _uiState.value.copy(error = null)
+        _uiState.update { it.copy(error = null) }
     }
 
     fun clearPasswordEmailSent() {
-        _uiState.value = _uiState.value.copy(passwordEmailSentTo = null)
+        _uiState.update { it.copy(passwordEmailSentTo = null) }
     }
 
     /**
@@ -64,39 +79,66 @@ class UserDetailViewModel @Inject constructor(
      */
     fun sendPasswordEmail() {
         val currentUser = _uiState.value.user ?: return
-        val targetId = currentUser.id ?: userId
-        if (targetId == -1L || _uiState.value.isSendingPasswordEmail) return
+        val targetId = currentUser.id ?: return
+        if (targetId != userId || targetId in _uiState.value.sendingPasswordEmailUserIds) return
 
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isSendingPasswordEmail = true, error = null)
+            _uiState.update {
+                it.copy(
+                    sendingPasswordEmailUserIds = it.sendingPasswordEmailUserIds + targetId,
+                    error = null
+                )
+            }
             try {
                 userRepository.sendPasswordEmail(targetId)
-                _uiState.value = _uiState.value.copy(
-                    isSendingPasswordEmail = false,
-                    passwordEmailSentTo = currentUser.email.orEmpty()
-                )
+                _uiState.update { state ->
+                    val remaining = state.sendingPasswordEmailUserIds - targetId
+                    if (state.user?.id == targetId) {
+                        state.copy(
+                            sendingPasswordEmailUserIds = remaining,
+                            passwordEmailSentTo = currentUser.email.orEmpty()
+                        )
+                    } else {
+                        state.copy(sendingPasswordEmailUserIds = remaining)
+                    }
+                }
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(isSendingPasswordEmail = false, error = e.message)
+                _uiState.update { state ->
+                    val remaining = state.sendingPasswordEmailUserIds - targetId
+                    if (state.user?.id == targetId) {
+                        state.copy(
+                            sendingPasswordEmailUserIds = remaining,
+                            error = e.message
+                        )
+                    } else {
+                        state.copy(sendingPasswordEmailUserIds = remaining)
+                    }
+                }
             }
         }
     }
 
-    private fun loadData() {
-        if (userId == -1L) return
+    private fun loadData(requestedUserId: Long) {
+        if (requestedUserId == -1L) return
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isLoading = true, error = null)
+            _uiState.update { it.copy(isLoading = true, error = null) }
             try {
-                val user = userRepository.getUserById(userId)
-                val roles = userRepository.getUserRoles(userId)
+                val user = userRepository.getUserById(requestedUserId)
+                val roles = userRepository.getUserRoles(requestedUserId)
                 val apps = applicationRepository.getAllApplicationsWithRoles()
-                _uiState.value = UiState(
-                    user = user,
-                    userRoles = roles,
-                    allApplications = apps,
-                    isLoading = false
-                )
+                if (requestedUserId != userId) return@launch
+                _uiState.update { state ->
+                    state.copy(
+                        user = user,
+                        userRoles = roles,
+                        allApplications = apps,
+                        isLoading = false,
+                        error = null
+                    )
+                }
             } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(isLoading = false, error = e.message)
+                if (requestedUserId != userId) return@launch
+                _uiState.update { it.copy(isLoading = false, error = e.message) }
             }
         }
     }

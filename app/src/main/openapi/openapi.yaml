@@ -685,6 +685,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        '400':
+          description: Bad Request (e.g. missing or invalid email)
 
   /api/users/{id}:
     get:
@@ -733,6 +735,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/User'
+        '400':
+          description: Bad Request (e.g. missing or invalid email)
         '404':
           description: Not Found
     delete:
@@ -778,7 +782,7 @@ paths:
         '404':
           description: Not Found
         '409':
-          description: User is not linked to a Keycloak account
+          description: User is not linked to a Keycloak account or Keycloak email does not match PortUrl email
         '502':
           description: Keycloak could not send the email (e.g. SMTP not configured)
 

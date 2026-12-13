@@ -24,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -66,11 +65,15 @@ fun UserDetailScreen(
         }
     }
 
-    val context = LocalContext.current
+    val passwordEmailSentMessage = uiState.passwordEmailSentTo?.let {
+        stringResource(R.string.password_email_sent, it)
+    }
     LaunchedEffect(uiState.passwordEmailSentTo) {
-        uiState.passwordEmailSentTo?.let {
+        val message = passwordEmailSentMessage ?: return@LaunchedEffect
+        try {
+            snackbarHostState.showSnackbar(message)
+        } finally {
             viewModel.clearPasswordEmailSent()
-            snackbarHostState.showSnackbar(context.getString(R.string.password_email_sent, it))
         }
     }
 
