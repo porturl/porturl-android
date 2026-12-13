@@ -753,6 +753,35 @@ paths:
         '404':
           description: Not Found
 
+  /api/users/{id}/password-email:
+    post:
+      tags:
+        - User
+      summary: (Re-)send the Keycloak password setup email to a user
+      description: >-
+        Asks Keycloak to send the user an email with a link to set a new password
+        (UPDATE_PASSWORD action). Useful when the user forgot their password or the
+        initial email was sent to a wrong address (fix the email first, then resend).
+      operationId: sendUserPasswordEmail
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+            format: int64
+      responses:
+        '204':
+          description: Email sent
+        '400':
+          description: User has no email address or Keycloak rejected the request
+        '404':
+          description: Not Found
+        '409':
+          description: User is not linked to a Keycloak account
+        '502':
+          description: Keycloak could not send the email (e.g. SMTP not configured)
+
   /api/users/{id}/roles:
     get:
       tags:

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -23,7 +24,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -35,6 +38,7 @@ import org.friesoft.porturl.ui.components.displayName
 import org.friesoft.porturl.ui.components.fullName
 import org.friesoft.porturl.ui.navigation.Navigator
 import org.friesoft.porturl.ui.navigation.Routes
+import org.friesoft.porturl.ui.utils.isValidEmail
 import org.friesoft.porturl.viewmodels.AuthViewModel
 import org.friesoft.porturl.viewmodels.SettingsViewModel
 import org.friesoft.porturl.viewmodels.UserDetailViewModel
@@ -78,6 +82,16 @@ fun UserListScreen(
             userDetailUiState.error?.let {
                 snackbarHostState.showSnackbar(it)
                 userDetailViewModel.clearError()
+            }
+        }
+    }
+
+    val context = LocalContext.current
+    LaunchedEffect(userDetailUiState.passwordEmailSentTo) {
+        if (isExpanded) {
+            userDetailUiState.passwordEmailSentTo?.let {
+                userDetailViewModel.clearPasswordEmailSent()
+                snackbarHostState.showSnackbar(context.getString(R.string.password_email_sent, it))
             }
         }
     }
@@ -233,12 +247,15 @@ private fun CreateUserDialog(
     backendUrl: String,
     isCreating: Boolean,
     onDismiss: () -> Unit,
-    onCreate: (username: String, email: String?, firstName: String?, lastName: String?, imageUri: Uri?) -> Unit
+    onCreate: (username: String, email: String, firstName: String?, lastName: String?, imageUri: Uri?) -> Unit
 ) {
     var newUsername by remember { mutableStateOf("") }
     var newFirstName by remember { mutableStateOf("") }
     var newLastName by remember { mutableStateOf("") }
     var newEmail by remember { mutableStateOf("") }
+    val isEmailValid = isValidEmail(newEmail)
+    val showEmailError = newEmail.isNotBlank() && !isEmailValid
+    val canCreate = newUsername.trim().length >= 3 && isEmailValid
     var selectedImageUri by remember { mutableStateOf<Uri?>(null) }
 
     val imagePickerLauncher = rememberLauncherForActivityResult(
@@ -322,9 +339,19 @@ private fun CreateUserDialog(
                 OutlinedTextField(
                     value = newEmail,
                     onValueChange = { newEmail = it },
-                    label = { Text(stringResource(R.string.user_email_label)) },
+                    label = { Text(stringResource(R.string.user_email_label) + " *") },
                     singleLine = true,
                     enabled = !isCreating,
+                    isError = showEmailError,
+                    supportingText = {
+                        Text(
+                            stringResource(
+                                if (showEmailError) R.string.user_email_invalid
+                                else R.string.user_email_password_hint
+                            )
+                        )
+                    },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -332,17 +359,17 @@ private fun CreateUserDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (newUsername.trim().length >= 3) {
+                    if (canCreate) {
                         onCreate(
                             newUsername.trim(),
-                            newEmail.trim().ifBlank { null },
+                            newEmail.trim(),
                             newFirstName.trim().ifBlank { null },
                             newLastName.trim().ifBlank { null },
                             selectedImageUri
                         )
                     }
                 },
-                enabled = !isCreating && newUsername.trim().length >= 3
+                enabled = !isCreating && canCreate
             ) {
                 if (isCreating) {
                     CircularProgressIndicator(

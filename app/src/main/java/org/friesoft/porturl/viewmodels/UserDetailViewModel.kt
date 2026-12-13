@@ -31,6 +31,9 @@ class UserDetailViewModel @Inject constructor(
         val allApplications: List<ApplicationWithRolesDto> = emptyList(),
         val isLoading: Boolean = false,
         val isSaving: Boolean = false,
+        val isSendingPasswordEmail: Boolean = false,
+        /** Email address the password email was just sent to (one-shot UI event). */
+        val passwordEmailSentTo: String? = null,
         val error: String? = null
     )
 
@@ -49,6 +52,33 @@ class UserDetailViewModel @Inject constructor(
 
     fun clearError() {
         _uiState.value = _uiState.value.copy(error = null)
+    }
+
+    fun clearPasswordEmailSent() {
+        _uiState.value = _uiState.value.copy(passwordEmailSentTo = null)
+    }
+
+    /**
+     * Asks the backend to (re-)send the Keycloak password email, e.g. when the user forgot their
+     * password or the first email went to a wrong address.
+     */
+    fun sendPasswordEmail() {
+        val currentUser = _uiState.value.user ?: return
+        val targetId = currentUser.id ?: userId
+        if (targetId == -1L || _uiState.value.isSendingPasswordEmail) return
+
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isSendingPasswordEmail = true, error = null)
+            try {
+                userRepository.sendPasswordEmail(targetId)
+                _uiState.value = _uiState.value.copy(
+                    isSendingPasswordEmail = false,
+                    passwordEmailSentTo = currentUser.email.orEmpty()
+                )
+            } catch (e: Exception) {
+                _uiState.value = _uiState.value.copy(isSendingPasswordEmail = false, error = e.message)
+            }
+        }
     }
 
     private fun loadData() {
