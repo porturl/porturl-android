@@ -166,7 +166,11 @@
     <string name="user_username_label">Username</string>
     <string name="user_first_name_label">First Name (Optional)</string>
     <string name="user_last_name_label">Last Name (Optional)</string>
-    <string name="user_email_label">Email (Optional)</string>
+    <string name="user_email_label">Email</string>
+    <string name="user_email_invalid">Please enter a valid email address</string>
+    <string name="user_email_password_hint">A password setup email will be sent to this address.</string>
+    <string name="send_password_email">Send password email</string>
+    <string name="password_email_sent">Password email sent</string>
     <string name="change_profile_picture">Change profile picture</string>
     <string name="remove_profile_picture">Remove picture</string>
     <string name="select_user_hint">Select a user to see details</string>

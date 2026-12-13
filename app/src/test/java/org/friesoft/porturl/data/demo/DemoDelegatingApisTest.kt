@@ -198,6 +198,10 @@ class DemoDelegatingApisTest {
             realCalls += "user.update"
             return Response.success(user)
         }
+        override suspend fun sendUserPasswordEmail(id: Long): Response<Unit> {
+            realCalls += "user.passwordEmail"
+            return Response.success(Unit)
+        }
     }
 
     private val fakeRealAdminApi = object : AdminApi {
@@ -310,6 +314,7 @@ class DemoDelegatingApisTest {
         userApi.getUserRoles(1)
         userApi.updateCurrentUser(UserUpdateRequest())
         userApi.updateUser(1, User(username = "u2"))
+        userApi.sendUserPasswordEmail(1)
 
         adminApi.exportData()
         adminApi.importData(ExportData())
@@ -327,7 +332,7 @@ class DemoDelegatingApisTest {
         imageApi.serveImage("x.png")
         imageApi.uploadImage(null)
 
-        assertEquals(44, realCalls.size)
+        assertEquals(45, realCalls.size)
     }
 
     @Test
@@ -363,6 +368,7 @@ class DemoDelegatingApisTest {
         val createdUser = userApi.createUser(User(username = "delegated-user")).body()!!
         assertTrue(userApi.getUserById(createdUser.id!!).isSuccessful)
         assertTrue(userApi.updateUser(createdUser.id, createdUser.copy(firstName = "Del")).isSuccessful)
+        assertTrue(userApi.sendUserPasswordEmail(createdUser.id).isSuccessful)
         assertTrue(appApi.assignRoleToUser(createdApp.id, createdUser.id, "APP_DEMOAPP2_ACCESS").isSuccessful)
         assertTrue(userApi.getUserRoles(createdUser.id).isSuccessful)
         assertTrue(appApi.removeRoleFromUser(createdApp.id, createdUser.id, "APP_DEMOAPP2_ACCESS").isSuccessful)

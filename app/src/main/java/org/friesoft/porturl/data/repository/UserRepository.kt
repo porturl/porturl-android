@@ -76,6 +76,13 @@ class UserRepository @Inject constructor(
         }
     }
 
+    suspend fun sendPasswordEmail(userId: Long) {
+        val response = userApi.sendUserPasswordEmail(userId)
+        if (!response.isSuccessful) {
+            throw Exception(extractErrorMessage(response, "Failed to send password email"))
+        }
+    }
+
     suspend fun assignRole(appId: Long, userId: Long, role: String) {
         applicationApi.assignRoleToUser(appId, userId, role)
     }

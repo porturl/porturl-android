@@ -199,6 +199,11 @@ class DelegatingUserApi(
     override suspend fun updateUser(id: Long, user: User): Response<User> =
         if (demoModeManager.isDemoMode.value) demoStore.updateUser(id, user)
         else realApi.updateUser(id, user)
+
+    // Demo mode has no Keycloak/SMTP; pretend the email was sent.
+    override suspend fun sendUserPasswordEmail(id: Long): Response<Unit> =
+        if (demoModeManager.isDemoMode.value) Response.success(Unit)
+        else realApi.sendUserPasswordEmail(id)
 }
 
 class DelegatingAdminApi(

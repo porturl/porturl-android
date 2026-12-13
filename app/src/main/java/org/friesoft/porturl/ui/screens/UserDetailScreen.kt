@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -23,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -34,6 +37,7 @@ import org.friesoft.porturl.ui.components.UserAvatar
 import org.friesoft.porturl.ui.components.displayName
 import org.friesoft.porturl.ui.components.fullName
 import org.friesoft.porturl.ui.navigation.Navigator
+import org.friesoft.porturl.ui.utils.isValidEmail
 import org.friesoft.porturl.viewmodels.AuthViewModel
 import org.friesoft.porturl.viewmodels.SettingsViewModel
 import org.friesoft.porturl.viewmodels.UserDetailViewModel
@@ -59,6 +63,13 @@ fun UserDetailScreen(
             snackbarHostState.showSnackbar(it)
             viewModel.clearError()
         }
+    }
+
+    val passwordEmailSentMessage = stringResource(R.string.password_email_sent)
+    LaunchedEffect(uiState.passwordEmailSentEventId) {
+        val eventId = uiState.passwordEmailSentEventId ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(passwordEmailSentMessage)
+        viewModel.clearPasswordEmailSent(eventId)
     }
 
     Surface(
@@ -172,14 +183,38 @@ fun UserDetailContent(
                         }
                         if (user != null) {
                             Spacer(modifier = Modifier.height(12.dp))
-                            OutlinedButton(onClick = { showEditDialog = true }) {
-                                Icon(
-                                    imageVector = Icons.Default.Edit,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(stringResource(R.string.edit_user_title))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(onClick = { showEditDialog = true }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(stringResource(R.string.edit_user_title))
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.sendPasswordEmail() },
+                                    enabled = !user.email.isNullOrBlank() && !uiState.isSendingPasswordEmail
+                                ) {
+                                    if (uiState.isSendingPasswordEmail) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.LockReset,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(stringResource(R.string.send_password_email))
+                                }
                             }
                         }
                         if (uiState.userRoles.isNotEmpty()) {
@@ -201,24 +236,26 @@ fun UserDetailContent(
                     }
                 }
 
-                item {
-                    Text(
-                        text = stringResource(R.string.user_permissions_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.padding(vertical = 8.dp)
-                    )
-                }
-
-                items(uiState.allApplications) { appWithRoles ->
-                    appWithRoles.application?.let { app ->
-                        AppPermissionItem(
-                            app = app,
-                            availableRoles = appWithRoles.availableRoles ?: emptyList(),
-                            hasAccess = viewModel.hasAccess(app),
-                            onAccessToggle = { isChecked -> viewModel.toggleAccess(app, isChecked) },
-                            hasRole = { role -> viewModel.hasRole(app, role) },
-                            onRoleToggle = { role, isChecked -> viewModel.toggleRole(app, role, isChecked) }
+                if (user != null) {
+                    item {
+                        Text(
+                            text = stringResource(R.string.user_permissions_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(vertical = 8.dp)
                         )
+                    }
+
+                    items(uiState.allApplications) { appWithRoles ->
+                        appWithRoles.application?.let { app ->
+                            AppPermissionItem(
+                                app = app,
+                                availableRoles = appWithRoles.availableRoles ?: emptyList(),
+                                hasAccess = viewModel.hasAccess(app),
+                                onAccessToggle = { isChecked -> viewModel.toggleAccess(app, isChecked) },
+                                hasRole = { role -> viewModel.hasRole(app, role) },
+                                onRoleToggle = { role, isChecked -> viewModel.toggleRole(app, role, isChecked) }
+                            )
+                        }
                     }
                 }
             }
@@ -234,7 +271,7 @@ private fun EditUserDialog(
     onDismiss: () -> Unit,
     onSave: (
         username: String,
-        email: String?,
+        email: String,
         firstName: String?,
         lastName: String?,
         newImageUri: Uri?,
@@ -245,6 +282,8 @@ private fun EditUserDialog(
     var firstName by remember(user.id) { mutableStateOf(user.firstName.orEmpty()) }
     var lastName by remember(user.id) { mutableStateOf(user.lastName.orEmpty()) }
     var email by remember(user.id) { mutableStateOf(user.email.orEmpty()) }
+    val isEmailValid = isValidEmail(email)
+    val canSave = username.trim().length >= 3 && isEmailValid
     var selectedImageUri by remember(user.id) { mutableStateOf<Uri?>(null) }
     var removeImage by remember(user.id) { mutableStateOf(false) }
 
@@ -335,9 +374,14 @@ private fun EditUserDialog(
                 OutlinedTextField(
                     value = email,
                     onValueChange = { email = it },
-                    label = { Text(stringResource(R.string.user_email_label)) },
+                    label = { Text(stringResource(R.string.user_email_label) + " *") },
                     singleLine = true,
                     enabled = !isSaving,
+                    isError = !isEmailValid,
+                    supportingText = if (!isEmailValid) {
+                        { Text(stringResource(R.string.user_email_invalid)) }
+                    } else null,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
@@ -345,10 +389,10 @@ private fun EditUserDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (username.trim().length >= 3) {
+                    if (canSave) {
                         onSave(
                             username.trim(),
-                            email.trim().ifBlank { null },
+                            email.trim(),
                             firstName.trim().ifBlank { null },
                             lastName.trim().ifBlank { null },
                             selectedImageUri,
@@ -356,7 +400,7 @@ private fun EditUserDialog(
                         )
                     }
                 },
-                enabled = !isSaving && username.trim().length >= 3
+                enabled = !isSaving && canSave
             ) {
                 if (isSaving) {
                     CircularProgressIndicator(
