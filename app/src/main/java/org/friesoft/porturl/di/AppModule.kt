@@ -322,6 +322,13 @@ object AppModule {
     ): org.friesoft.porturl.client.api.RestoreCredentialApi =
         retrofit.create(org.friesoft.porturl.client.api.RestoreCredentialApi::class.java)
 
+    @Singleton
+    @Provides
+    fun providePinnedRestoreRefreshApi(
+        @Named("unauthenticated_retrofit") retrofit: Retrofit
+    ): org.friesoft.porturl.data.auth.PinnedRestoreRefreshApi =
+        retrofit.create(org.friesoft.porturl.data.auth.PinnedRestoreRefreshApi::class.java)
+
     @Provides
     @Singleton
     fun provideContext(@ApplicationContext context: Context): Context {

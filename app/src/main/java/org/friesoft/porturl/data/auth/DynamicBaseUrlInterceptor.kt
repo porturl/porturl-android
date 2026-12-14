@@ -16,9 +16,12 @@ import javax.inject.Singleton
  * Requests to other hosts (for example external icon URLs loaded via Coil) are left untouched.
  */
 @Singleton
-class DynamicBaseUrlInterceptor @Inject constructor(
-    private val settingsRepository: SettingsRepository
+class DynamicBaseUrlInterceptor internal constructor(
+    private val backendUrlProvider: () -> String
 ) : Interceptor {
+
+    @Inject
+    constructor(settingsRepository: SettingsRepository) : this(settingsRepository::getBackendUrlBlocking)
 
     companion object {
         const val PLACEHOLDER_HOST = "porturl-backend.invalid"
@@ -56,7 +59,7 @@ class DynamicBaseUrlInterceptor @Inject constructor(
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
-        val rewrittenUrl = rewriteUrl(request.url, settingsRepository.getBackendUrlBlocking())
+        val rewrittenUrl = rewriteUrl(request.url, backendUrlProvider())
         if (rewrittenUrl == request.url) {
             return chain.proceed(request)
         }

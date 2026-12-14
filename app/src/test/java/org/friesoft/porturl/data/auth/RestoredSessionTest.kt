@@ -72,4 +72,36 @@ class RestoredSessionTest {
         val legacySession = session.copy(backendUrl = "")
         assertTrue(legacySession.matchesBackendUrl("https://portal.example.com"))
     }
+
+    @Test
+    fun `LocalSyncMarker matches requires both normalized backendUrl and accountSubject`() {
+        val markerForA = RestoreCredentialManager.LocalSyncMarker(
+            credentialId = "cred-a",
+            backendUrl = "https://Portal.Example.com/TeamA/",
+            accountSubject = "kc-user-a"
+        )
+
+        assertTrue(markerForA.matches("https://portal.example.com/TeamA", "kc-user-a"))
+        assertFalse(markerForA.matches("https://portal.example.com/TeamA", "kc-user-b"))
+        assertFalse(markerForA.matches("https://portal.example.com/teama", "kc-user-a"))
+        assertFalse(markerForA.matches("https://portal.example.com/TeamA", ""))
+
+        // Legacy marker without accountSubject must trigger re-enrollment instead of reusing another account's marker
+        val legacyMarker = markerForA.copy(accountSubject = "")
+        assertFalse(legacyMarker.matches("https://portal.example.com/TeamA", "kc-user-a"))
+    }
+
+    @Test
+    fun `extractSubjectFromJwt parses sub claim and safely rejects invalid tokens`() {
+        val header = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"alg":"ES256"}""".toByteArray(Charsets.UTF_8))
+        val payload = java.util.Base64.getUrlEncoder().withoutPadding()
+            .encodeToString("""{"sub":"kc-alice-42","iss":"porturl:restore-session"}""".toByteArray(Charsets.UTF_8))
+        val jwt = "$header.$payload.signature"
+
+        assertEquals("kc-alice-42", RestoreCredentialManager.extractSubjectFromJwt(jwt))
+        assertEquals(null, RestoreCredentialManager.extractSubjectFromJwt(null))
+        assertEquals(null, RestoreCredentialManager.extractSubjectFromJwt("not-a-jwt"))
+        assertEquals(null, RestoreCredentialManager.extractSubjectFromJwt("a.%%%invalid%%%.c"))
+    }
 }

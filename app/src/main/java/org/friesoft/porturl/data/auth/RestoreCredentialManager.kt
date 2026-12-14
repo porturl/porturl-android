@@ -24,12 +24,17 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.friesoft.porturl.client.api.RestoreCredentialApi
 import org.friesoft.porturl.client.model.RestoreCredentialAuthenticationRequest
 import org.friesoft.porturl.client.model.RestoreCredentialRegistrationRequest
 import org.friesoft.porturl.client.model.RestoreCredentialRevokeRequest
 import org.friesoft.porturl.data.repository.SettingsRepository
 import java.io.File
+import java.util.Base64
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Named
 import javax.inject.Singleton
@@ -55,12 +60,35 @@ class RestoreCredentialManager @Inject constructor(
 ) {
     private val credentialManager: CredentialManager by lazy { CredentialManager.create(context) }
     private val operationMutex = Mutex()
+    private val logoutInProgressCount = AtomicInteger(0)
+
+    val isLogoutInProgress: Boolean
+        get() = logoutInProgressCount.get() > 0
+
+    fun beginLogout() {
+        logoutInProgressCount.incrementAndGet()
+    }
+
+    fun endLogout() {
+        logoutInProgressCount.updateAndGet { current -> maxOf(0, current - 1) }
+    }
 
     @Serializable
     internal data class LocalSyncMarker(
         val credentialId: String,
-        val backendUrl: String
-    )
+        val backendUrl: String,
+        val accountSubject: String = ""
+    ) {
+        fun matches(normalizedBackendUrl: String, currentAccountSubject: String): Boolean {
+            if (RestoredSession.normalizeBackendUrl(backendUrl) != normalizedBackendUrl) {
+                return false
+            }
+            if (currentAccountSubject.isBlank() || accountSubject.isBlank()) {
+                return false
+            }
+            return accountSubject == currentAccountSubject
+        }
+    }
 
     private fun markerFile(): File = File(context.noBackupFilesDir, MARKER_FILE_NAME)
 
@@ -93,29 +121,45 @@ class RestoreCredentialManager @Inject constructor(
         }
     }
 
+    private fun currentKeycloakAccountSubject(): String {
+        val state = authStateManager.current
+        return state.parsedIdToken?.subject
+            ?: extractSubjectFromJwt(state.idToken)
+            ?: extractSubjectFromJwt(state.accessToken)
+            ?: ""
+    }
+
     /**
      * Ensures a restore credential has been created on this device for the current signed-in user
      * and backend URL. Safe to invoke on sign-in and on startup for already-signed-in users.
      */
     suspend fun ensureRestoreCredentialCreated(): Boolean = withContext(ioDispatcher) {
         operationMutex.withLock {
-            if (!authStateManager.current.isAuthorized) {
+            if (isLogoutInProgress || !authStateManager.current.isAuthorized) {
                 return@withLock false
             }
+            val startGeneration = authStateManager.currentSessionGeneration
             val normalizedBackendUrl = RestoredSession.normalizeBackendUrl(settingsRepository.backendUrl.first())
+            val accountSubject = currentKeycloakAccountSubject()
             val existingMarker = readLocalMarker()
-            if (existingMarker != null && RestoredSession.normalizeBackendUrl(existingMarker.backendUrl) == normalizedBackendUrl) {
+            if (existingMarker != null && existingMarker.matches(normalizedBackendUrl, accountSubject)) {
                 return@withLock true
             }
-            createAndSyncRestoreCredential(normalizedBackendUrl)
+            createAndSyncRestoreCredential(normalizedBackendUrl, accountSubject, startGeneration)
         }
     }
 
-    private suspend fun createAndSyncRestoreCredential(normalizedBackendUrl: String): Boolean {
+    private suspend fun createAndSyncRestoreCredential(
+        normalizedBackendUrl: String,
+        accountSubject: String,
+        startGeneration: Long
+    ): Boolean {
         return try {
             val requestJson = fetchRegistrationOptionsJson() ?: return false
+            if (isRegistrationAborted(startGeneration, accountSubject)) return false
             val registrationResponseJson = createDeviceRestoreCredential(requestJson) ?: return false
-            verifyAndRecordRegistration(registrationResponseJson, normalizedBackendUrl)
+            if (isRegistrationAborted(startGeneration, accountSubject)) return false
+            verifyAndRecordRegistration(registrationResponseJson, normalizedBackendUrl, accountSubject, startGeneration)
         } catch (e: CreateCredentialProviderConfigurationException) {
             Log.i(TAG, "Restore Credentials provider unavailable on this device: ${e.message}")
             false
@@ -132,6 +176,18 @@ class RestoreCredentialManager @Inject constructor(
             Log.w(TAG, "Failed to create Restore Credential", e)
             false
         }
+    }
+
+    private fun isRegistrationAborted(startGeneration: Long, accountSubject: String): Boolean {
+        if (isLogoutInProgress
+            || !authStateManager.current.isAuthorized
+            || authStateManager.currentSessionGeneration != startGeneration
+            || currentKeycloakAccountSubject() != accountSubject
+        ) {
+            Log.d(TAG, "Aborting restore credential registration due to logout or account change")
+            return true
+        }
+        return false
     }
 
     private suspend fun fetchRegistrationOptionsJson(): String? {
@@ -177,7 +233,9 @@ class RestoreCredentialManager @Inject constructor(
 
     private suspend fun verifyAndRecordRegistration(
         registrationResponseJson: String,
-        normalizedBackendUrl: String
+        normalizedBackendUrl: String,
+        accountSubject: String,
+        startGeneration: Long
     ): Boolean {
         val verifyResponse = authenticatedApi.verifyRestoreCredentialRegistration(
             RestoreCredentialRegistrationRequest(registrationResponseJson = registrationResponseJson)
@@ -186,11 +244,20 @@ class RestoreCredentialManager @Inject constructor(
             Log.w(TAG, "Registration verify failed: HTTP ${verifyResponse.code()}")
             return false
         }
+        if (isRegistrationAborted(startGeneration, accountSubject)) {
+            return false
+        }
         val credentialId = verifyResponse.body()?.credentialId
         if (credentialId.isNullOrBlank()) {
             return false
         }
-        writeLocalMarker(LocalSyncMarker(credentialId = credentialId, backendUrl = normalizedBackendUrl))
+        writeLocalMarker(
+            LocalSyncMarker(
+                credentialId = credentialId,
+                backendUrl = normalizedBackendUrl,
+                accountSubject = accountSubject
+            )
+        )
         Log.i(TAG, "Created and synced Restore Credential for backend $normalizedBackendUrl")
         return true
     }
@@ -300,7 +367,13 @@ class RestoreCredentialManager @Inject constructor(
             return false
         }
         if (!sessionBody.credentialId.isNullOrBlank()) {
-            writeLocalMarker(LocalSyncMarker(credentialId = sessionBody.credentialId, backendUrl = normalizedBackendUrl))
+            writeLocalMarker(
+                LocalSyncMarker(
+                    credentialId = sessionBody.credentialId,
+                    backendUrl = normalizedBackendUrl,
+                    accountSubject = extractSubjectFromJwt(sessionBody.accessToken) ?: ""
+                )
+            )
         }
         Log.i(TAG, "Silent Restore Credential sign-in succeeded")
         return true
@@ -381,5 +454,16 @@ class RestoreCredentialManager @Inject constructor(
     companion object {
         private const val TAG = "RestoreCredentialMgr"
         private const val MARKER_FILE_NAME = "restore_credential_sync.json"
+
+        internal fun extractSubjectFromJwt(jwt: String?): String? {
+            if (jwt.isNullOrBlank()) return null
+            val parts = jwt.split('.')
+            if (parts.size < 2) return null
+            return runCatching {
+                val payloadJson = String(Base64.getUrlDecoder().decode(parts[1]), Charsets.UTF_8)
+                Json.parseToJsonElement(payloadJson).jsonObject["sub"]?.jsonPrimitive?.contentOrNull
+                    ?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
     }
 }

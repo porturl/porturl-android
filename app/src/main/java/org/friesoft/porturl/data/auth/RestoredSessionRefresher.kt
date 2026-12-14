@@ -3,21 +3,39 @@ package org.friesoft.porturl.data.auth
 import android.util.Log
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import org.friesoft.porturl.client.api.RestoreCredentialApi
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.friesoft.porturl.client.model.RestoredSessionRefreshRequest
+import org.friesoft.porturl.client.model.RestoredSessionResponse
 import org.friesoft.porturl.data.repository.SettingsRepository
+import retrofit2.Response
+import retrofit2.http.Body
+import retrofit2.http.POST
+import retrofit2.http.Url
 import java.io.IOException
 import javax.inject.Inject
-import javax.inject.Named
 import javax.inject.Singleton
 
 /**
- * Refreshes backend-issued [RestoredSession] tokens using the unauthenticated Retrofit client,
- * keeping [AuthInterceptor] free of dependency cycles with authenticated APIs.
+ * Retrofit endpoint for restored-session token refreshes pinned to an explicit issuing backend URL
+ * so [DynamicBaseUrlInterceptor] never rewrites the request to a newly selected backend.
+ */
+interface PinnedRestoreRefreshApi {
+    @POST
+    suspend fun refreshRestoredSession(
+        @Url fullUrl: String,
+        @Body request: RestoredSessionRefreshRequest
+    ): Response<RestoredSessionResponse>
+}
+
+/**
+ * Refreshes backend-issued [RestoredSession] tokens using a pinned unauthenticated Retrofit call,
+ * keeping [AuthInterceptor] free of dependency cycles with authenticated APIs and preventing
+ * refresh tokens from ever being dispatched to a different backend after a URL switch.
  */
 @Singleton
 class RestoredSessionRefresher @Inject constructor(
-    @param:Named("unauthenticated_restore_api") private val unauthenticatedApi: RestoreCredentialApi,
+    private val pinnedRefreshApi: PinnedRestoreRefreshApi,
     private val authStateManager: AuthStateManager,
     private val settingsRepository: SettingsRepository
 ) {
@@ -99,13 +117,17 @@ class RestoredSessionRefresher @Inject constructor(
         currentBackendUrl: String,
         startGeneration: Long
     ): RefreshResult {
+        val issuingBackendUrl = latest.backendUrl.ifBlank { currentBackendUrl }
+        val pinnedRefreshUrl = buildPinnedRefreshUrl(issuingBackendUrl)
+            ?: return RefreshResult.SessionExpired(startGeneration)
         return try {
             val response = runBlocking {
-                unauthenticatedApi.refreshRestoredSession(
-                    RestoredSessionRefreshRequest(refreshToken = latest.refreshToken)
+                pinnedRefreshApi.refreshRestoredSession(
+                    fullUrl = pinnedRefreshUrl,
+                    request = RestoredSessionRefreshRequest(refreshToken = latest.refreshToken)
                 )
             }
-            handleRefreshResponse(response, latest, currentBackendUrl, startGeneration)
+            handleRefreshResponse(response, latest, issuingBackendUrl, startGeneration)
         } catch (e: Exception) {
             Log.w(TAG, "Network/error refreshing restored session", e)
             RefreshResult.TransientError(e)
@@ -113,9 +135,9 @@ class RestoredSessionRefresher @Inject constructor(
     }
 
     private fun handleRefreshResponse(
-        response: retrofit2.Response<org.friesoft.porturl.client.model.RestoredSessionResponse>,
+        response: Response<RestoredSessionResponse>,
         latest: RestoredSession,
-        currentBackendUrl: String,
+        issuingBackendUrl: String,
         startGeneration: Long
     ): RefreshResult {
         if (response.isSuccessful) {
@@ -126,7 +148,7 @@ class RestoredSessionRefresher @Inject constructor(
                 refreshToken = body.refreshToken,
                 expiresAtEpochSeconds = (System.currentTimeMillis() / 1000L) + body.expiresIn,
                 credentialId = body.credentialId ?: latest.credentialId,
-                backendUrl = RestoredSession.normalizeBackendUrl(currentBackendUrl)
+                backendUrl = RestoredSession.normalizeBackendUrl(issuingBackendUrl)
             )
             val saved = authStateManager.saveRestoredSessionIfGenerationMatches(startGeneration, refreshed)
             if (saved) {
@@ -156,5 +178,19 @@ class RestoredSessionRefresher @Inject constructor(
 
     companion object {
         private const val TAG = "RestoredSessionRefresher"
+        internal const val REFRESH_ENDPOINT_PATH = "api/auth/restore-credential/refresh"
+
+        internal fun buildPinnedRefreshUrl(backendUrl: String): String? {
+            val trimmed = backendUrl.trim()
+            if (trimmed.isEmpty() || trimmed.toHttpUrlOrNull() == null) {
+                return null
+            }
+            val placeholder = "${DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL}$REFRESH_ENDPOINT_PATH".toHttpUrl()
+            val rewritten = DynamicBaseUrlInterceptor.rewriteUrl(placeholder, trimmed)
+            if (rewritten.host == DynamicBaseUrlInterceptor.PLACEHOLDER_HOST) {
+                return null
+            }
+            return rewritten.toString()
+        }
     }
 }

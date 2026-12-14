@@ -99,6 +99,7 @@ class AuthViewModel @Inject constructor(
     val isBackendUrlValid = _isBackendUrlValid.asStateFlow()
 
     private var authExchangeJob: kotlinx.coroutines.Job? = null
+    private var restoreBackfillJob: kotlinx.coroutines.Job? = null
 
     val backendUrl: StateFlow<String> = settingsRepository.backendUrl
         .stateIn(
@@ -117,6 +118,21 @@ class AuthViewModel @Inject constructor(
     private fun isCurrentlyAuthorized(): Boolean =
         _authState.value.isAuthorized || _hasRestoredSession.value || demoModeManager.isDemoMode.value
 
+    private fun scheduleRestoreCredentialBackfill() {
+        if (demoModeManager.isDemoMode.value
+            || restoreCredentialManager.isLogoutInProgress
+            || !authStateManager.current.isAuthorized
+        ) {
+            return
+        }
+        restoreBackfillJob?.cancel()
+        restoreBackfillJob = viewModelScope.launch {
+            if (!restoreCredentialManager.isLogoutInProgress) {
+                restoreCredentialManager.ensureRestoreCredentialCreated()
+            }
+        }
+    }
+
     init {
         viewModelScope.launch {
             val currentAuthState = authStateManager.current
@@ -128,17 +144,8 @@ class AuthViewModel @Inject constructor(
                 fetchCurrentUser()
                 // Then check roles
                 checkIsAdminInternal()
-<<<<<<< HEAD
-                // Backfill a Restore Credential for existing already-signed-in users
-                if (!demoModeManager.isDemoMode.value && currentAuthState.isAuthorized) {
-=======
                 // Backfill a Restore Credential for existing Keycloak-signed-in users
-                if (currentAuthState.isAuthorized) {
->>>>>>> cbfd8f3 (fix: address follow-up CodeRabbit review and architecture findings)
-                    launch {
-                        restoreCredentialManager.ensureRestoreCredentialCreated()
-                    }
-                }
+                scheduleRestoreCredentialBackfill()
             } else {
                 // Tier 2 foreground fallback: attempt silent Restore Credential sign-in
                 // in case Tier 1 BackupAgent.onRestoreFinished() couldn't complete (e.g. offline during setup).
@@ -351,9 +358,7 @@ class AuthViewModel @Inject constructor(
             if (isCurrentlyAuthorized()) {
                 fetchCurrentUser()
                 checkIsAdminInternal()
-                if (authStateManager.current.isAuthorized) {
-                    launch { restoreCredentialManager.ensureRestoreCredentialCreated() }
-                }
+                scheduleRestoreCredentialBackfill()
             } else {
                 attemptForegroundRestoreIfNeeded()
             }
@@ -370,9 +375,7 @@ class AuthViewModel @Inject constructor(
                     fetchCurrentUser()
                     checkIsAdminInternal()
                 }
-                if (authStateManager.current.isAuthorized) {
-                    launch { restoreCredentialManager.ensureRestoreCredentialCreated() }
-                }
+                scheduleRestoreCredentialBackfill()
             } else {
                 attemptForegroundRestoreIfNeeded()
             }
@@ -380,6 +383,9 @@ class AuthViewModel @Inject constructor(
     }
 
     private suspend fun attemptForegroundRestoreIfNeeded() {
+        if (restoreCredentialManager.isLogoutInProgress) {
+            return
+        }
         if (authStateManager.isAuthenticated) {
             _hasRestoredSession.value = authStateManager.currentRestoredSession != null
             return
@@ -448,9 +454,7 @@ class AuthViewModel @Inject constructor(
             fetchCurrentUser()
             checkIsAdminInternal()
             if (authState.isAuthorized) {
-                launch {
-                    restoreCredentialManager.ensureRestoreCredentialCreated()
-                }
+                scheduleRestoreCredentialBackfill()
             }
         }
     }
@@ -460,49 +464,61 @@ class AuthViewModel @Inject constructor(
             exitDemoMode()
             return
         }
+        // Immediately block any concurrent or queued restore-credential registration for the full
+        // duration of logout (including OIDC discovery and end-session redirect).
+        restoreCredentialManager.beginLogout()
+        restoreBackfillJob?.cancel()
+        restoreBackfillJob = null
+        authExchangeJob?.cancel()
+        authExchangeJob = null
+
         viewModelScope.launch {
-            val currentState = authStateManager.current
-            val idToken = if (currentState.isAuthorized) currentState.idToken else null
-            val restoredSession = authStateManager.currentRestoredSession
+            try {
+                val currentState = authStateManager.current
+                val idToken = if (currentState.isAuthorized) currentState.idToken else null
+                val restoredSession = authStateManager.currentRestoredSession
 
-            if (restoredSession != null && !currentState.isAuthorized) {
-                // Immediately invalidate local state + generation so in-flight refreshes cannot resurrect the session,
-                // then revoke anonymously using the captured refresh token and matching credentialId.
-                val capturedCredentialId = restoredSession.credentialId
-                val capturedRefreshToken = restoredSession.refreshToken
-                authStateManager.clearAuthState()
-                _authState.value = AuthState()
-                _hasRestoredSession.value = false
-                _isAdmin.value = false
-                _userRoles.value = emptyList()
-                _currentUser.value = null
+                if (restoredSession != null && !currentState.isAuthorized) {
+                    // Immediately invalidate local state + generation so in-flight refreshes cannot resurrect the session,
+                    // then revoke anonymously using the captured refresh token and matching credentialId.
+                    val capturedCredentialId = restoredSession.credentialId
+                    val capturedRefreshToken = restoredSession.refreshToken
+                    authStateManager.clearAuthState()
+                    _authState.value = AuthState()
+                    _hasRestoredSession.value = false
+                    _isAdmin.value = false
+                    _userRoles.value = emptyList()
+                    _currentUser.value = null
 
-                restoreCredentialManager.clearRestoreCredential(
-                    revokeOnServer = true,
-                    credentialIdOverride = capturedCredentialId,
-                    refreshTokenOverride = capturedRefreshToken,
-                    useAuthenticatedRevoke = false
-                )
-            } else {
-                // Primary AppAuth session: revoke while Bearer token is still present, then launch
-                // Keycloak end-session redirect while ProfileScreen's logoutLauncher is still registered,
-                // and always clear local auth state afterward even if the redirect fails.
-                restoreCredentialManager.clearRestoreCredential(revokeOnServer = true)
-                if (idToken != null) {
-                    runCatching {
-                        authService.performEndSessionRequest(idToken, launcher)
-                    }.onFailure { e ->
-                        Log.w("AuthViewModel", "End-session redirect failed during logout", e)
+                    restoreCredentialManager.clearRestoreCredential(
+                        revokeOnServer = true,
+                        credentialIdOverride = capturedCredentialId,
+                        refreshTokenOverride = capturedRefreshToken,
+                        useAuthenticatedRevoke = false
+                    )
+                } else {
+                    // Primary AppAuth session: revoke while Bearer token is still present, then launch
+                    // Keycloak end-session redirect while ProfileScreen's logoutLauncher is still registered,
+                    // and always clear local auth state afterward even if the redirect fails.
+                    restoreCredentialManager.clearRestoreCredential(revokeOnServer = true)
+                    if (idToken != null) {
+                        runCatching {
+                            authService.performEndSessionRequest(idToken, launcher)
+                        }.onFailure { e ->
+                            Log.w("AuthViewModel", "End-session redirect failed during logout", e)
+                        }
                     }
+                    authStateManager.clearAuthState()
+                    _authState.value = AuthState()
+                    _hasRestoredSession.value = false
+                    _isAdmin.value = false
+                    _userRoles.value = emptyList()
+                    _currentUser.value = null
                 }
-                authStateManager.clearAuthState()
-                _authState.value = AuthState()
-                _hasRestoredSession.value = false
-                _isAdmin.value = false
-                _userRoles.value = emptyList()
-                _currentUser.value = null
+                checkBackendUrlValid()
+            } finally {
+                restoreCredentialManager.endLogout()
             }
-            checkBackendUrlValid()
         }
     }
 }
