@@ -240,10 +240,12 @@ class AuthViewModel @Inject constructor(
                 _isAdmin.value = false
                 _userRoles.value = emptyList()
                 _showSessionExpiredDialog.value = true
-                // Clear local restore credential only if no successor login has started since expiration
+                // Flush any queued issuer-side revocation and clear local restore credential
+                // only if no successor login has started since expiration
                 launch {
                     restoreCredentialManager.clearRestoreCredential(
-                        revokeOnServer = false,
+                        revokeOnServer = true,
+                        useAuthenticatedRevoke = false,
                         expectedGeneration = event.expiredGeneration
                     )
                 }
@@ -373,6 +375,9 @@ class AuthViewModel @Inject constructor(
             _isBackendUrlValid.value = true
             _loginError.value = null
             if (demoModeManager.isDemoMode.value) return@launch
+            launch {
+                restoreCredentialManager.flushPendingBackendRevocations()
+            }
             if (isCurrentlyAuthorized()) {
                 if (_currentUser.value == null) {
                     fetchCurrentUser()
@@ -484,12 +489,20 @@ class AuthViewModel @Inject constructor(
                 val restoredSession = authStateManager.currentRestoredSession
 
                 if (restoredSession != null && !currentState.isAuthorized) {
-                    // Immediately invalidate local state + generation so in-flight refreshes cannot resurrect the session,
-                    // then revoke anonymously against the issuing backend using the captured refresh token and credentialId.
+                    // Immediately invalidate local state + generation while atomically queueing the
+                    // issuer-side revocation so offline sign-outs or process kills still revoke on retry.
                     val capturedCredentialId = restoredSession.credentialId
                     val capturedRefreshToken = restoredSession.refreshToken
                     val capturedBackendUrl = restoredSession.backendUrl
-                    authStateManager.clearAuthState(markPendingRestoreClear = true)
+                    authStateManager.clearAuthState(
+                        markPendingRestoreClear = true,
+                        pendingRevocation = org.friesoft.porturl.data.auth.PendingBackendRevocation(
+                            credentialId = capturedCredentialId,
+                            refreshToken = capturedRefreshToken,
+                            backendUrl = org.friesoft.porturl.data.auth.RestoredSession.normalizeBackendUrl(capturedBackendUrl),
+                            requiresAuth = false
+                        )
+                    )
                     _authState.value = AuthState()
                     _hasRestoredSession.value = false
                     _isAdmin.value = false

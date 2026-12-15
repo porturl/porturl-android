@@ -156,6 +156,16 @@ class RestoredSessionRefresher @Inject constructor(
                 return RefreshResult.Success(refreshed, startGeneration)
             }
             if (authStateManager.currentSessionGeneration != startGeneration) {
+                // An in-flight refresh rotated the server token after logout or backend switch;
+                // enqueue the newly issued refresh token so the issuing backend still revokes it.
+                authStateManager.enqueuePendingBackendRevocation(
+                    PendingBackendRevocation(
+                        credentialId = refreshed.credentialId,
+                        refreshToken = refreshed.refreshToken,
+                        backendUrl = refreshed.backendUrl,
+                        requiresAuth = false
+                    )
+                )
                 return RefreshResult.StaleSession
             }
             return RefreshResult.TransientError(IOException("Failed to securely persist refreshed session"))

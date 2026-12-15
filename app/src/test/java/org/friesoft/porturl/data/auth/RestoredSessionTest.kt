@@ -161,4 +161,38 @@ class RestoredSessionTest {
             )
         )
     }
+
+    @Test
+    fun `PendingBackendRevocation round-trips and classifyRevokeResponse distinguishes terminal vs retryable statuses`() {
+        val pending = PendingBackendRevocation(
+            credentialId = "cred-a",
+            refreshToken = "rt-a",
+            backendUrl = "https://backend-a.example.com/TeamA",
+            accountSubject = "kc-user-a",
+            requiresAuth = false
+        )
+        val encoded = json.encodeToString(pending)
+        assertEquals(pending, json.decodeFromString<PendingBackendRevocation>(encoded))
+
+        assertEquals(
+            RestoreCredentialManager.RevokeOutcome.CONFIRMED,
+            RestoreCredentialManager.classifyRevokeResponse(204, useAuthenticatedApi = false)
+        )
+        assertEquals(
+            RestoreCredentialManager.RevokeOutcome.CONFIRMED,
+            RestoreCredentialManager.classifyRevokeResponse(404, useAuthenticatedApi = true)
+        )
+        assertEquals(
+            RestoreCredentialManager.RevokeOutcome.CONFIRMED,
+            RestoreCredentialManager.classifyRevokeResponse(403, useAuthenticatedApi = false)
+        )
+        assertEquals(
+            RestoreCredentialManager.RevokeOutcome.RETRY_LATER,
+            RestoreCredentialManager.classifyRevokeResponse(401, useAuthenticatedApi = true)
+        )
+        assertEquals(
+            RestoreCredentialManager.RevokeOutcome.RETRY_LATER,
+            RestoreCredentialManager.classifyRevokeResponse(503, useAuthenticatedApi = false)
+        )
+    }
 }
