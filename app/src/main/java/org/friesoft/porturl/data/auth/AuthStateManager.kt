@@ -81,6 +81,7 @@ data class RestoredSession(
 class AuthStateManager private constructor(private val context: Context) {
     private val stateLock = Any()
     private val sessionGeneration = AtomicLong(0L)
+    private var lastObservedBackendUrl: String? = null
     private val currentAuthState: AtomicReference<AuthState?> = AtomicReference(null)
     private val currentRestoredSessionRef: AtomicReference<RestoredSession?> = AtomicReference(null)
     @Volatile
@@ -90,6 +91,39 @@ class AuthStateManager private constructor(private val context: Context) {
 
     init {
         aead = initializeAead()
+    }
+
+    private fun pendingRestoreClearFile(): java.io.File =
+        java.io.File(context.noBackupFilesDir, PENDING_RESTORE_CLEAR_FILE_NAME)
+
+    @AnyThread
+    fun markPendingRestoreCredentialClear() = synchronized(stateLock) {
+        runCatching {
+            val file = pendingRestoreClearFile()
+            file.parentFile?.mkdirs()
+            if (!file.exists()) {
+                file.writeText("pending", Charsets.UTF_8)
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to persist pending restore credential clear marker", e)
+        }
+    }
+
+    @AnyThread
+    fun hasPendingRestoreCredentialClear(): Boolean = synchronized(stateLock) {
+        pendingRestoreClearFile().exists()
+    }
+
+    @AnyThread
+    fun clearPendingRestoreCredentialClear() = synchronized(stateLock) {
+        runCatching {
+            val file = pendingRestoreClearFile()
+            if (file.exists() && !file.delete()) {
+                Log.w(TAG, "Failed to delete pending restore credential clear marker at ${file.absolutePath}")
+            }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to delete pending restore credential clear marker", e)
+        }
     }
 
     private fun initializeAead(): Aead? {
@@ -209,6 +243,28 @@ class AuthStateManager private constructor(private val context: Context) {
         state
     }
 
+    /**
+     * Atomically updates an active AppAuth [AuthState] (for example after a token refresh) only if
+     * no logout, competing login, restored sign-in, or backend switch changed [sessionGeneration]
+     * since [expectedGeneration] was captured.
+     */
+    @AnyThread
+    fun replaceIfGenerationMatches(expectedGeneration: Long, state: AuthState): Boolean = synchronized(stateLock) {
+        if (sessionGeneration.get() != expectedGeneration) {
+            Log.d(TAG, "Discarding stale AppAuth state update due to generation change")
+            return false
+        }
+        if (!writeState(state, clearRestoredSession = state.isAuthorized)) {
+            return false
+        }
+        currentAuthState.set(state)
+        if (state.isAuthorized) {
+            currentRestoredSessionRef.set(null)
+            restoredSessionLoaded = true
+        }
+        true
+    }
+
     @AnyThread
     fun update(state: AuthState): AuthState {
         return replace(state)
@@ -264,40 +320,64 @@ class AuthStateManager private constructor(private val context: Context) {
         }
 
     @AnyThread
-    fun clearAuthState() = synchronized(stateLock) {
-        sessionGeneration.incrementAndGet()
+    fun clearAuthState(markPendingRestoreClear: Boolean = true): Long = synchronized(stateLock) {
+        if (markPendingRestoreClear) {
+            markPendingRestoreCredentialClear()
+        }
+        val newGeneration = sessionGeneration.incrementAndGet()
         clearPersistedAuthEntries()
         currentAuthState.set(AuthState())
         currentRestoredSessionRef.set(null)
         restoredSessionLoaded = true
+        newGeneration
     }
 
+    /**
+     * Clears local authentication state only if [sessionGeneration] still equals [expectedGeneration].
+     * Always persists the durable pending-restore-clear marker before clearing local tokens so a
+     * surviving Credential Manager restore key cannot silently re-authenticate on next startup.
+     *
+     * @return the new post-clear session generation if cleared, or `null` if the generation was stale.
+     */
     @AnyThread
-    fun clearAuthStateIfGenerationMatches(expectedGeneration: Long): Boolean = synchronized(stateLock) {
+    fun clearAuthStateIfGenerationMatches(expectedGeneration: Long): Long? = synchronized(stateLock) {
         if (sessionGeneration.get() != expectedGeneration) {
             Log.d(TAG, "Ignoring stale session expiration due to generation change")
-            return false
+            return null
         }
-        sessionGeneration.incrementAndGet()
+        markPendingRestoreCredentialClear()
+        val newGeneration = sessionGeneration.incrementAndGet()
         clearPersistedAuthEntries()
         currentAuthState.set(AuthState())
         currentRestoredSessionRef.set(null)
         restoredSessionLoaded = true
-        true
+        newGeneration
     }
 
     /**
      * Invalidates any in-flight restoration tied to the previous backend (even when no session is
      * currently stored) and clears any active restored session bound to a different backend URL.
+     * Deduplicates repeated notifications for the same normalized backend URL so multiple observers
+     * reacting to the same backend switch only advance [sessionGeneration] once.
      *
      * @return true if an active restored session was cleared.
      */
     @AnyThread
     fun onBackendUrlChanged(newBackendUrl: String): Boolean = synchronized(stateLock) {
-        sessionGeneration.incrementAndGet()
+        val normalized = RestoredSession.normalizeBackendUrl(newBackendUrl)
+        val isDuplicate = normalized.isNotEmpty() && lastObservedBackendUrl == normalized
+        if (!isDuplicate) {
+            if (normalized.isNotEmpty()) {
+                lastObservedBackendUrl = normalized
+            }
+            sessionGeneration.incrementAndGet()
+        }
         val session = currentRestoredSession ?: return false
         if (session.matchesBackendUrl(newBackendUrl)) {
             return false
+        }
+        if (isDuplicate) {
+            sessionGeneration.incrementAndGet()
         }
         clearPersistedRestoredSessionOnly()
         currentRestoredSessionRef.set(null)
@@ -307,6 +387,10 @@ class AuthStateManager private constructor(private val context: Context) {
 
     @AnyThread
     fun clearRestoredSessionIfDifferentBackend(newBackendUrl: String): Boolean = synchronized(stateLock) {
+        val normalized = RestoredSession.normalizeBackendUrl(newBackendUrl)
+        if (lastObservedBackendUrl == null && normalized.isNotEmpty()) {
+            lastObservedBackendUrl = normalized
+        }
         val session = currentRestoredSession ?: return false
         if (session.matchesBackendUrl(newBackendUrl)) {
             return false
@@ -440,6 +524,7 @@ class AuthStateManager private constructor(private val context: Context) {
         private const val PREF_FILE_NAME = "tink_key"
         private const val MASTER_KEY_ALIAS = "tink_master_key"
         private const val MASTER_KEY_URI = "android-keystore://$MASTER_KEY_ALIAS"
+        private const val PENDING_RESTORE_CLEAR_FILE_NAME = "restore_credential_pending_clear"
 
         private val INSTANCE_REF = AtomicReference(WeakReference<AuthStateManager>(null))
 

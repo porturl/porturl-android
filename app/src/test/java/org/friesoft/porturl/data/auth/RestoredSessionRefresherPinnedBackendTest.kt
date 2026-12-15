@@ -8,6 +8,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.friesoft.porturl.client.api.RestoreCredentialApi
+import org.friesoft.porturl.client.model.RestoreCredentialRevokeRequest
 import org.friesoft.porturl.client.model.RestoredSessionRefreshRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -89,13 +90,71 @@ class RestoredSessionRefresherPinnedBackendTest {
     }
 
     @Test
-    fun `buildPinnedRefreshUrl rejects blank, invalid, or placeholder URLs`() {
+    fun `pinned revoke request is never redirected to backend B when backend changes before dispatch`() = runBlocking {
+        val activeBackendUrl = AtomicReference("https://backend-a.example.com/TeamA")
+        val dispatchedUrls = mutableListOf<String>()
+
+        val dynamicBaseUrlInterceptor = DynamicBaseUrlInterceptor { activeBackendUrl.get() }
+        val okHttpClient = OkHttpClient.Builder()
+            .addInterceptor(dynamicBaseUrlInterceptor)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                dispatchedUrls.add(req.url.toString())
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(204)
+                    .message("No Content")
+                    .body("".toResponseBody(null))
+                    .build()
+            }
+            .build()
+
+        val retrofit = Retrofit.Builder()
+            .baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
+            .client(okHttpClient)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build()
+
+        val pinnedRevokeApi = retrofit.create(PinnedRestoreRevokeApi::class.java)
+        val unpinnedApi = retrofit.create(RestoreCredentialApi::class.java)
+
+        val pinnedUrlForA = RestoreCredentialManager.buildPinnedRevokeUrl("https://backend-a.example.com/TeamA")!!
+        activeBackendUrl.set("https://backend-b.example.com/Other")
+
+        val pinnedResponse = pinnedRevokeApi.revokeRestoreCredential(
+            fullUrl = pinnedUrlForA,
+            request = RestoreCredentialRevokeRequest(credentialId = "cred-a", refreshToken = "secret-rt-a")
+        )
+        assertTrue(pinnedResponse.isSuccessful)
+        assertEquals(
+            "https://backend-a.example.com/TeamA/api/auth/restore-credential/revoke",
+            dispatchedUrls.single()
+        )
+
+        unpinnedApi.revokeRestoreCredential(RestoreCredentialRevokeRequest(credentialId = "cred-b"))
+        assertEquals(
+            "https://backend-b.example.com/Other/api/auth/restore-credential/revoke",
+            dispatchedUrls.last()
+        )
+    }
+
+    @Test
+    fun `buildPinnedRefreshUrl and buildPinnedRevokeUrl reject blank, invalid, or placeholder URLs`() {
         assertNull(RestoredSessionRefresher.buildPinnedRefreshUrl(""))
         assertNull(RestoredSessionRefresher.buildPinnedRefreshUrl("not-a-valid-url"))
         assertNull(RestoredSessionRefresher.buildPinnedRefreshUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL))
         assertEquals(
             "https://portal.example.com/TeamA/api/auth/restore-credential/refresh",
             RestoredSessionRefresher.buildPinnedRefreshUrl("https://portal.example.com/TeamA/")
+        )
+
+        assertNull(RestoreCredentialManager.buildPinnedRevokeUrl(""))
+        assertNull(RestoreCredentialManager.buildPinnedRevokeUrl("not-a-valid-url"))
+        assertNull(RestoreCredentialManager.buildPinnedRevokeUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL))
+        assertEquals(
+            "https://portal.example.com/TeamA/api/auth/restore-credential/revoke",
+            RestoreCredentialManager.buildPinnedRevokeUrl("https://portal.example.com/TeamA/")
         )
     }
 }

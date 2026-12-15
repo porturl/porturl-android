@@ -228,9 +228,12 @@ class AuthViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
-            sessionNotifier.sessionExpiredEvents.collect {
+            sessionNotifier.sessionExpiredEvents.collect { event ->
                 if (demoModeManager.isDemoMode.value) return@collect
-                val expiredGeneration = authStateManager.currentSessionGeneration
+                if (event.expiredGeneration != authStateManager.currentSessionGeneration) {
+                    Log.d("AuthViewModel", "Ignoring stale session expired event for generation ${event.expiredGeneration}")
+                    return@collect
+                }
                 _authState.value = AuthState()
                 _hasRestoredSession.value = false
                 _currentUser.value = null
@@ -241,7 +244,7 @@ class AuthViewModel @Inject constructor(
                 launch {
                     restoreCredentialManager.clearRestoreCredential(
                         revokeOnServer = false,
-                        expectedGeneration = expiredGeneration
+                        expectedGeneration = event.expiredGeneration
                     )
                 }
             }
@@ -465,8 +468,10 @@ class AuthViewModel @Inject constructor(
             return
         }
         // Immediately block any concurrent or queued restore-credential registration for the full
-        // duration of logout (including OIDC discovery and end-session redirect).
+        // duration of logout (including OIDC discovery and end-session redirect), and persist a
+        // durable pending-clear marker so a process kill cannot leave a surviving restore key.
         restoreCredentialManager.beginLogout()
+        authStateManager.markPendingRestoreCredentialClear()
         restoreBackfillJob?.cancel()
         restoreBackfillJob = null
         authExchangeJob?.cancel()
@@ -480,10 +485,11 @@ class AuthViewModel @Inject constructor(
 
                 if (restoredSession != null && !currentState.isAuthorized) {
                     // Immediately invalidate local state + generation so in-flight refreshes cannot resurrect the session,
-                    // then revoke anonymously using the captured refresh token and matching credentialId.
+                    // then revoke anonymously against the issuing backend using the captured refresh token and credentialId.
                     val capturedCredentialId = restoredSession.credentialId
                     val capturedRefreshToken = restoredSession.refreshToken
-                    authStateManager.clearAuthState()
+                    val capturedBackendUrl = restoredSession.backendUrl
+                    authStateManager.clearAuthState(markPendingRestoreClear = true)
                     _authState.value = AuthState()
                     _hasRestoredSession.value = false
                     _isAdmin.value = false
@@ -494,13 +500,14 @@ class AuthViewModel @Inject constructor(
                         revokeOnServer = true,
                         credentialIdOverride = capturedCredentialId,
                         refreshTokenOverride = capturedRefreshToken,
+                        backendUrlOverride = capturedBackendUrl,
                         useAuthenticatedRevoke = false
                     )
                 } else {
                     // Primary AppAuth session: revoke while Bearer token is still present, then launch
                     // Keycloak end-session redirect while ProfileScreen's logoutLauncher is still registered,
                     // and always clear local auth state afterward even if the redirect fails.
-                    restoreCredentialManager.clearRestoreCredential(revokeOnServer = true)
+                    val providerCleared = restoreCredentialManager.clearRestoreCredential(revokeOnServer = true)
                     if (idToken != null) {
                         runCatching {
                             authService.performEndSessionRequest(idToken, launcher)
@@ -508,7 +515,7 @@ class AuthViewModel @Inject constructor(
                             Log.w("AuthViewModel", "End-session redirect failed during logout", e)
                         }
                     }
-                    authStateManager.clearAuthState()
+                    authStateManager.clearAuthState(markPendingRestoreClear = !providerCleared)
                     _authState.value = AuthState()
                     _hasRestoredSession.value = false
                     _isAdmin.value = false

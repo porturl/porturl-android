@@ -55,9 +55,10 @@ class AuthInterceptor @Inject constructor(
     }
 
     private fun proceedWithAuth(chain: Interceptor.Chain, originalRequest: okhttp3.Request): Response {
+        val startGeneration = authStateManager.currentSessionGeneration
         val authState = authStateManager.current
         if (authState.isAuthorized) {
-            return proceedWithAppAuth(chain, originalRequest, authState)
+            return proceedWithAppAuth(chain, originalRequest, authState, startGeneration)
         }
 
         if (authStateManager.currentRestoredSession != null) {
@@ -70,7 +71,8 @@ class AuthInterceptor @Inject constructor(
     private fun proceedWithAppAuth(
         chain: Interceptor.Chain,
         originalRequest: okhttp3.Request,
-        authState: net.openid.appauth.AuthState
+        authState: net.openid.appauth.AuthState,
+        startGeneration: Long
     ): Response {
         var request = originalRequest
         val latch = CountDownLatch(1)
@@ -84,19 +86,19 @@ class AuthInterceptor @Inject constructor(
                     if (ex != null) {
                         Log.e(TAG, "Token refresh failed. Type: ${ex.type}, Code: ${ex.code}, Error: ${ex.error}, Description: ${ex.errorDescription}", ex)
                         if (isSessionExpiredAuthError(ex)) {
-                            runBlocking {
-                                authStateManager.clearAuthState()
-                                sessionNotifier.notifySessionExpired()
-                            }
+                            expireSessionIfGenerationMatches(startGeneration)
                         } else {
                             transientRefreshError = ex
                         }
                     } else if (accessToken != null) {
-                        Log.d(TAG, "Fresh token obtained: ${accessToken.take(10)}...")
-                        newRequest = chain.request().newBuilder()
-                            .header("Authorization", "Bearer $accessToken")
-                            .build()
-                        authStateManager.replace(authState)
+                        if (authStateManager.replaceIfGenerationMatches(startGeneration, authState)) {
+                            Log.d(TAG, "Fresh token obtained: ${accessToken.take(10)}...")
+                            newRequest = chain.request().newBuilder()
+                                .header("Authorization", "Bearer $accessToken")
+                                .build()
+                        } else {
+                            Log.d(TAG, "Discarding stale AppAuth token refresh due to session generation change")
+                        }
                     } else {
                         Log.w(TAG, "No access token and no exception.")
                     }
@@ -176,9 +178,10 @@ class AuthInterceptor @Inject constructor(
     }
 
     private fun expireSessionIfGenerationMatches(expectedGeneration: Long) {
-        if (authStateManager.clearAuthStateIfGenerationMatches(expectedGeneration)) {
+        val expiredGeneration = authStateManager.clearAuthStateIfGenerationMatches(expectedGeneration)
+        if (expiredGeneration != null) {
             runBlocking {
-                sessionNotifier.notifySessionExpired()
+                sessionNotifier.notifySessionExpired(expiredGeneration)
             }
         }
     }

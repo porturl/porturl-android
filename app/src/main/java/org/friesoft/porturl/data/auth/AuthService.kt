@@ -133,6 +133,7 @@ class AuthService @Inject constructor(
             return
         }
 
+        val startGeneration = authStateManager.currentSessionGeneration
         val state = authStateManager.current
         if (!state.isAuthorized && authStateManager.currentRestoredSession != null) {
             val result = withContext(ioDispatcher) {
@@ -142,8 +143,9 @@ class AuthService @Inject constructor(
                 is RestoredSessionRefresher.RefreshResult.Success -> return
                 is RestoredSessionRefresher.RefreshResult.StaleSession -> return
                 is RestoredSessionRefresher.RefreshResult.SessionExpired -> {
-                    if (authStateManager.clearAuthStateIfGenerationMatches(result.generation)) {
-                        sessionExpiredNotifier.notifySessionExpired()
+                    val expiredGeneration = authStateManager.clearAuthStateIfGenerationMatches(result.generation)
+                    if (expiredGeneration != null) {
+                        sessionExpiredNotifier.notifySessionExpired(expiredGeneration)
                     }
                     return
                 }
@@ -155,7 +157,10 @@ class AuthService @Inject constructor(
 
         if (refreshToken == null) {
             android.util.Log.w("AuthService", "No refresh token available for forced refresh")
-            sessionExpiredNotifier.notifySessionExpired()
+            val expiredGeneration = authStateManager.clearAuthStateIfGenerationMatches(startGeneration)
+            if (expiredGeneration != null) {
+                sessionExpiredNotifier.notifySessionExpired(expiredGeneration)
+            }
             return
         }
 
@@ -171,13 +176,20 @@ class AuthService @Inject constructor(
                 }
             }
             state.update(tokenResponse, null)
-            authStateManager.replace(state)
-            android.util.Log.d("AuthService", "Forced token refresh successful")
+            if (authStateManager.replaceIfGenerationMatches(startGeneration, state)) {
+                android.util.Log.d("AuthService", "Forced token refresh successful")
+            } else {
+                android.util.Log.d("AuthService", "Discarding stale forced token refresh due to generation change")
+            }
+        } catch (ex: kotlinx.coroutines.CancellationException) {
+            throw ex
         } catch (ex: Exception) {
             android.util.Log.e("AuthService", "Forced token refresh failed", ex)
             if (isSessionExpiredAuthError(ex)) {
-                authStateManager.clearAuthState()
-                sessionExpiredNotifier.notifySessionExpired()
+                val expiredGeneration = authStateManager.clearAuthStateIfGenerationMatches(startGeneration)
+                if (expiredGeneration != null) {
+                    sessionExpiredNotifier.notifySessionExpired(expiredGeneration)
+                }
             } else {
                 throw ex
             }

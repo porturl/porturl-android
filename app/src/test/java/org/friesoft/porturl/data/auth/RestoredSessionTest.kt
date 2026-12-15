@@ -1,5 +1,8 @@
 package org.friesoft.porturl.data.auth
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -103,5 +106,17 @@ class RestoredSessionTest {
         assertEquals(null, RestoreCredentialManager.extractSubjectFromJwt(null))
         assertEquals(null, RestoreCredentialManager.extractSubjectFromJwt("not-a-jwt"))
         assertEquals(null, RestoreCredentialManager.extractSubjectFromJwt("a.%%%invalid%%%.c"))
+    }
+
+    @Test
+    fun `SessionExpiredNotifier emits exact expired session generation`() = runBlocking {
+        val notifier = SessionExpiredNotifier()
+        val received = mutableListOf<SessionExpiredEvent>()
+        val collector = launch(Dispatchers.Unconfined) {
+            notifier.sessionExpiredEvents.collect { received.add(it) }
+        }
+        notifier.notifySessionExpired(expiredGeneration = 7L)
+        collector.cancel()
+        assertEquals(listOf(SessionExpiredEvent(7L)), received)
     }
 }

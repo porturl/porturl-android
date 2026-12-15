@@ -9,6 +9,8 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.GetRestoreCredentialOption
 import androidx.credentials.RestoreCredential
+import androidx.credentials.exceptions.ClearCredentialProviderConfigurationException
+import androidx.credentials.exceptions.ClearCredentialUnsupportedException
 import androidx.credentials.exceptions.CreateCredentialProviderConfigurationException
 import androidx.credentials.exceptions.CreateCredentialUnsupportedException
 import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
@@ -17,6 +19,7 @@ import androidx.credentials.exceptions.NoCredentialException
 import androidx.credentials.exceptions.restorecredential.CreateRestoreCredentialDomException
 import androidx.credentials.exceptions.restorecredential.E2eeUnavailableException
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -27,17 +30,35 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.friesoft.porturl.client.api.RestoreCredentialApi
 import org.friesoft.porturl.client.model.RestoreCredentialAuthenticationRequest
 import org.friesoft.porturl.client.model.RestoreCredentialRegistrationRequest
 import org.friesoft.porturl.client.model.RestoreCredentialRevokeRequest
 import org.friesoft.porturl.data.repository.SettingsRepository
+import retrofit2.Response
+import retrofit2.http.Body
+import retrofit2.http.POST
+import retrofit2.http.Url
 import java.io.File
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Named
 import javax.inject.Singleton
+
+/**
+ * Retrofit endpoint for restore-credential revocations pinned to an explicit issuing backend URL
+ * so [DynamicBaseUrlInterceptor] never dispatches backend A's refresh token to backend B.
+ */
+interface PinnedRestoreRevokeApi {
+    @POST
+    suspend fun revokeRestoreCredential(
+        @Url fullUrl: String,
+        @Body request: RestoreCredentialRevokeRequest
+    ): Response<Unit>
+}
 
 /**
  * Manages the full lifecycle of Android Credential Manager Restore Credentials:
@@ -53,6 +74,8 @@ class RestoreCredentialManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
     @param:Named("authenticated_restore_api") private val authenticatedApi: RestoreCredentialApi,
     @param:Named("unauthenticated_restore_api") private val unauthenticatedApi: RestoreCredentialApi,
+    @param:Named("authenticated_pinned_restore_revoke_api") private val authenticatedPinnedRevokeApi: PinnedRestoreRevokeApi,
+    @param:Named("unauthenticated_pinned_restore_revoke_api") private val unauthenticatedPinnedRevokeApi: PinnedRestoreRevokeApi,
     private val authStateManager: AuthStateManager,
     private val settingsRepository: SettingsRepository,
     private val json: Json,
@@ -141,8 +164,9 @@ class RestoreCredentialManager @Inject constructor(
             val startGeneration = authStateManager.currentSessionGeneration
             val normalizedBackendUrl = RestoredSession.normalizeBackendUrl(settingsRepository.backendUrl.first())
             val accountSubject = currentKeycloakAccountSubject()
+            val hasPendingClear = authStateManager.hasPendingRestoreCredentialClear()
             val existingMarker = readLocalMarker()
-            if (existingMarker != null && existingMarker.matches(normalizedBackendUrl, accountSubject)) {
+            if (!hasPendingClear && existingMarker != null && existingMarker.matches(normalizedBackendUrl, accountSubject)) {
                 return@withLock true
             }
             createAndSyncRestoreCredential(normalizedBackendUrl, accountSubject, startGeneration)
@@ -160,6 +184,8 @@ class RestoreCredentialManager @Inject constructor(
             val registrationResponseJson = createDeviceRestoreCredential(requestJson) ?: return false
             if (isRegistrationAborted(startGeneration, accountSubject)) return false
             verifyAndRecordRegistration(registrationResponseJson, normalizedBackendUrl, accountSubject, startGeneration)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: CreateCredentialProviderConfigurationException) {
             Log.i(TAG, "Restore Credentials provider unavailable on this device: ${e.message}")
             false
@@ -258,6 +284,8 @@ class RestoreCredentialManager @Inject constructor(
                 accountSubject = accountSubject
             )
         )
+        // Creating and registering a fresh restore key replaces any prior provider key slot
+        authStateManager.clearPendingRestoreCredentialClear()
         Log.i(TAG, "Created and synced Restore Credential for backend $normalizedBackendUrl")
         return true
     }
@@ -267,20 +295,40 @@ class RestoreCredentialManager @Inject constructor(
      * Shared across Tier 1 ([org.friesoft.porturl.data.backup.PortUrlBackupAgent.onRestoreFinished])
      * and Tier 2 foreground fallback ([org.friesoft.porturl.viewmodels.AuthViewModel]).
      *
+     * Captures [AuthStateManager.currentSessionGeneration] synchronously at entry so any logout,
+     * login, or backend switch that occurs before the lock is acquired aborts silent sign-in.
+     *
      * @return true if the user now has an active authenticated session, false otherwise.
      */
-    suspend fun attemptRestoreSignIn(): Boolean = withContext(ioDispatcher) {
-        operationMutex.withLock {
-            if (authStateManager.isAuthenticated) {
-                return@withLock true
+    suspend fun attemptRestoreSignIn(): Boolean {
+        val startGeneration = authStateManager.currentSessionGeneration
+        if (isLogoutInProgress) {
+            return false
+        }
+        return withContext(ioDispatcher) {
+            operationMutex.withLock {
+                if (isLogoutInProgress || authStateManager.currentSessionGeneration != startGeneration) {
+                    return@withLock false
+                }
+                if (authStateManager.hasPendingRestoreCredentialClear()) {
+                    Log.i(TAG, "Pending restore credential clear detected; retrying dual clear and refusing silent sign-in")
+                    val cleared = performDualClear()
+                    if (cleared) {
+                        deleteLocalMarker()
+                        authStateManager.clearPendingRestoreCredentialClear()
+                    }
+                    return@withLock false
+                }
+                if (authStateManager.isAuthenticated) {
+                    return@withLock true
+                }
+                if (!settingsRepository.isBackendUrlConfigured.first()) {
+                    Log.d(TAG, "Skipping restore credential sign-in: backend URL not configured")
+                    return@withLock false
+                }
+                val normalizedBackendUrl = RestoredSession.normalizeBackendUrl(settingsRepository.backendUrl.first())
+                executeRestoreSignIn(normalizedBackendUrl, startGeneration)
             }
-            if (!settingsRepository.isBackendUrlConfigured.first()) {
-                Log.d(TAG, "Skipping restore credential sign-in: backend URL not configured")
-                return@withLock false
-            }
-            val startGeneration = authStateManager.currentSessionGeneration
-            val normalizedBackendUrl = RestoredSession.normalizeBackendUrl(settingsRepository.backendUrl.first())
-            executeRestoreSignIn(normalizedBackendUrl, startGeneration)
         }
     }
 
@@ -292,6 +340,8 @@ class RestoreCredentialManager @Inject constructor(
             val authenticationJson = fetchAuthenticationOptionsJson() ?: return false
             val assertionJson = requestDeviceRestoreAssertion(authenticationJson) ?: return false
             verifyAssertionAndPersistSession(assertionJson, normalizedBackendUrl, startGeneration)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: NoCredentialException) {
             Log.d(TAG, "No Restore Credential present on this device")
             false
@@ -381,79 +431,132 @@ class RestoreCredentialManager @Inject constructor(
 
     /**
      * Deletes the local restore credential using Credential Manager's mandatory dual clear,
-     * removes the local sync marker, and best-effort revokes the credential/session on the backend.
+     * removes the local sync marker (only once provider clear succeeds), and best-effort revokes
+     * the credential/session on the issuing backend.
+     *
+     * @return true if the provider restore credential clear succeeded (or is unsupported on device).
      */
     suspend fun clearRestoreCredential(
         revokeOnServer: Boolean = true,
         credentialIdOverride: String? = null,
         refreshTokenOverride: String? = null,
+        backendUrlOverride: String? = null,
         useAuthenticatedRevoke: Boolean? = null,
         expectedGeneration: Long? = null
-    ) = withContext(ioDispatcher) {
+    ): Boolean = withContext(ioDispatcher) {
         operationMutex.withLock {
             if (expectedGeneration != null && authStateManager.currentSessionGeneration != expectedGeneration) {
                 Log.d(TAG, "Skipping stale restore credential clear (session generation changed)")
-                return@withLock
+                return@withLock false
             }
             val marker = readLocalMarker()
             val restoredSession = authStateManager.currentRestoredSession
             val credentialId = credentialIdOverride ?: marker?.credentialId ?: restoredSession?.credentialId
             val refreshToken = refreshTokenOverride ?: restoredSession?.refreshToken
+            val issuingBackendUrl = backendUrlOverride?.takeIf { it.isNotBlank() }
+                ?: restoredSession?.backendUrl?.takeIf { it.isNotBlank() }
+                ?: marker?.backendUrl?.takeIf { it.isNotBlank() }
             val useAuth = useAuthenticatedRevoke ?: authStateManager.isAuthenticated
 
             if (revokeOnServer && (credentialId != null || refreshToken != null)) {
-                revokeOnBackend(credentialId, refreshToken, useAuth)
+                revokeOnBackend(credentialId, refreshToken, useAuth, issuingBackendUrl)
             }
             if (expectedGeneration != null && authStateManager.currentSessionGeneration != expectedGeneration) {
                 Log.d(TAG, "Skipping Credential Manager clear because a newer session became active")
-                return@withLock
+                return@withLock false
             }
-            performDualClear()
-            deleteLocalMarker()
+            val cleared = performDualClear()
+            if (cleared) {
+                deleteLocalMarker()
+                authStateManager.clearPendingRestoreCredentialClear()
+            } else {
+                authStateManager.markPendingRestoreCredentialClear()
+            }
+            cleared
         }
     }
 
     private suspend fun revokeOnBackend(
         credentialId: String?,
         refreshToken: String?,
-        useAuthenticatedApi: Boolean
+        useAuthenticatedApi: Boolean,
+        issuingBackendUrl: String?
     ) {
-        runCatching {
+        try {
             val request = RestoreCredentialRevokeRequest(
                 credentialId = credentialId,
                 refreshToken = refreshToken
             )
-            if (useAuthenticatedApi) {
+            if (!issuingBackendUrl.isNullOrBlank()) {
+                val pinnedUrl = buildPinnedRevokeUrl(issuingBackendUrl)
+                if (pinnedUrl == null) {
+                    Log.w(TAG, "Skipping backend revoke due to invalid issuingBackendUrl")
+                    return
+                }
+                if (useAuthenticatedApi) {
+                    authenticatedPinnedRevokeApi.revokeRestoreCredential(pinnedUrl, request)
+                } else {
+                    unauthenticatedPinnedRevokeApi.revokeRestoreCredential(pinnedUrl, request)
+                }
+            } else if (useAuthenticatedApi) {
                 authenticatedApi.revokeRestoreCredential(request)
             } else {
                 unauthenticatedApi.revokeRestoreCredential(request)
             }
-        }.onFailure { e ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Log.w(TAG, "Best-effort backend revoke of restore credential failed", e)
         }
     }
 
-    private suspend fun performDualClear() {
+    private suspend fun performDualClear(): Boolean {
         // Dual clear per Android Credential Manager Restore Credentials specification:
         // 1. Clear active non-restore credential provider session state
-        runCatching {
+        try {
             credentialManager.clearCredentialState(ClearCredentialStateRequest())
-        }.onFailure { e ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             Log.d(TAG, "clearCredentialState(default) skipped/failed: ${e.message}")
         }
         // 2. Explicitly clear the RestoreCredential key
-        runCatching {
+        return try {
             credentialManager.clearCredentialState(
                 ClearCredentialStateRequest(ClearCredentialStateRequest.TYPE_CLEAR_RESTORE_CREDENTIAL)
             )
-        }.onFailure { e ->
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ClearCredentialUnsupportedException) {
+            Log.i(TAG, "Restore Credential clear unsupported on this device: ${e.message}")
+            true
+        } catch (e: ClearCredentialProviderConfigurationException) {
+            Log.i(TAG, "Restore Credential provider unavailable during clear: ${e.message}")
+            true
+        } catch (e: Exception) {
             Log.w(TAG, "clearCredentialState(TYPE_CLEAR_RESTORE_CREDENTIAL) failed", e)
+            false
         }
     }
 
     companion object {
         private const val TAG = "RestoreCredentialMgr"
         private const val MARKER_FILE_NAME = "restore_credential_sync.json"
+        internal const val REVOKE_ENDPOINT_PATH = "api/auth/restore-credential/revoke"
+
+        internal fun buildPinnedRevokeUrl(backendUrl: String): String? {
+            val trimmed = backendUrl.trim()
+            if (trimmed.isEmpty() || trimmed.toHttpUrlOrNull() == null) {
+                return null
+            }
+            val placeholder = "${DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL}$REVOKE_ENDPOINT_PATH".toHttpUrl()
+            val rewritten = DynamicBaseUrlInterceptor.rewriteUrl(placeholder, trimmed)
+            if (rewritten.host == DynamicBaseUrlInterceptor.PLACEHOLDER_HOST) {
+                return null
+            }
+            return rewritten.toString()
+        }
 
         internal fun extractSubjectFromJwt(jwt: String?): String? {
             if (jwt.isNullOrBlank()) return null

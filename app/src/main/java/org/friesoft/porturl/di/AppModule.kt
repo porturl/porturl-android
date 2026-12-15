@@ -329,6 +329,22 @@ object AppModule {
     ): org.friesoft.porturl.data.auth.PinnedRestoreRefreshApi =
         retrofit.create(org.friesoft.porturl.data.auth.PinnedRestoreRefreshApi::class.java)
 
+    @Singleton
+    @Provides
+    @Named("authenticated_pinned_restore_revoke_api")
+    fun provideAuthenticatedPinnedRestoreRevokeApi(
+        @Named("authenticated_retrofit") retrofit: Retrofit
+    ): org.friesoft.porturl.data.auth.PinnedRestoreRevokeApi =
+        retrofit.create(org.friesoft.porturl.data.auth.PinnedRestoreRevokeApi::class.java)
+
+    @Singleton
+    @Provides
+    @Named("unauthenticated_pinned_restore_revoke_api")
+    fun provideUnauthenticatedPinnedRestoreRevokeApi(
+        @Named("unauthenticated_retrofit") retrofit: Retrofit
+    ): org.friesoft.porturl.data.auth.PinnedRestoreRevokeApi =
+        retrofit.create(org.friesoft.porturl.data.auth.PinnedRestoreRevokeApi::class.java)
+
     @Provides
     @Singleton
     fun provideContext(@ApplicationContext context: Context): Context {
