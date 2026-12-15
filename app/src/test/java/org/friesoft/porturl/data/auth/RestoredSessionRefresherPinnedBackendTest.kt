@@ -92,16 +92,16 @@ class RestoredSessionRefresherPinnedBackendTest {
     @Test
     fun `pinned revoke request is never redirected to backend B when backend changes before dispatch`() = runBlocking {
         val activeBackendUrl = AtomicReference("https://backend-a.example.com/TeamA")
-        val dispatchedUrls = mutableListOf<String>()
-        val dispatchedAuthHeaders = mutableListOf<String?>()
+        val dispatchedRequests = mutableListOf<Pair<String, String?>>()
 
         val dynamicBaseUrlInterceptor = DynamicBaseUrlInterceptor { activeBackendUrl.get() }
         val okHttpClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .addInterceptor(dynamicBaseUrlInterceptor)
             .addInterceptor { chain ->
                 val req = chain.request()
-                dispatchedUrls.add(req.url.toString())
-                dispatchedAuthHeaders.add(req.header("Authorization"))
+                dispatchedRequests.add(req.url.toString() to req.header("Authorization"))
                 Response.Builder()
                     .request(req)
                     .protocol(Protocol.HTTP_1_1)
@@ -129,11 +129,6 @@ class RestoredSessionRefresherPinnedBackendTest {
             request = RestoreCredentialRevokeRequest(credentialId = "cred-a", refreshToken = "secret-rt-a")
         )
         assertTrue(pinnedAnonymousResponse.isSuccessful)
-        assertEquals(
-            "https://backend-a.example.com/TeamA/api/auth/restore-credential/revoke",
-            dispatchedUrls.last()
-        )
-        assertNull(dispatchedAuthHeaders.last())
 
         val pinnedAuthResponse = pinnedRevokeApi.revokeRestoreCredential(
             fullUrl = pinnedUrlForA,
@@ -141,18 +136,70 @@ class RestoredSessionRefresherPinnedBackendTest {
             authorization = "Bearer bound-token-for-A"
         )
         assertTrue(pinnedAuthResponse.isSuccessful)
-        assertEquals(
-            "https://backend-a.example.com/TeamA/api/auth/restore-credential/revoke",
-            dispatchedUrls.last()
-        )
-        assertEquals("Bearer bound-token-for-A", dispatchedAuthHeaders.last())
 
         unpinnedApi.revokeRestoreCredential(RestoreCredentialRevokeRequest(credentialId = "cred-b"))
+
         assertEquals(
-            "https://backend-b.example.com/Other/api/auth/restore-credential/revoke",
-            dispatchedUrls.last()
+            listOf(
+                "https://backend-a.example.com/TeamA/api/auth/restore-credential/revoke" to null,
+                "https://backend-a.example.com/TeamA/api/auth/restore-credential/revoke" to "Bearer bound-token-for-A",
+                "https://backend-b.example.com/Other/api/auth/restore-credential/revoke" to null
+            ),
+            dispatchedRequests
         )
-        assertNull(dispatchedAuthHeaders.last())
+    }
+
+    @Test
+    fun `pinned revoke and refresh clients do not follow 307 redirects to another origin`() = runBlocking {
+        val dispatchedUrls = mutableListOf<String>()
+        val noRedirectClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                dispatchedUrls.add(req.url.toString())
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(307)
+                    .message("Temporary Redirect")
+                    .header("Location", "https://evil.example.com/steal")
+                    .body("".toResponseBody(null))
+                    .build()
+            }
+            .build()
+
+        val retrofit = Retrofit.Builder()
+            .baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
+            .client(noRedirectClient)
+            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+            .build()
+
+        val pinnedRevokeApi = retrofit.create(PinnedRestoreRevokeApi::class.java)
+        val pinnedRefreshApi = retrofit.create(PinnedRestoreRefreshApi::class.java)
+
+        val revokeUrl = RestoreCredentialManager.buildPinnedRevokeUrl("https://backend-a.example.com")!!
+        val revokeResp = pinnedRevokeApi.revokeRestoreCredential(
+            fullUrl = revokeUrl,
+            request = RestoreCredentialRevokeRequest(credentialId = "cred-a", refreshToken = "secret-rt"),
+            authorization = "Bearer secret-jwt"
+        )
+        assertEquals(307, revokeResp.code())
+
+        val refreshUrl = RestoredSessionRefresher.buildPinnedRefreshUrl("https://backend-a.example.com")!!
+        val refreshResp = pinnedRefreshApi.refreshRestoredSession(
+            fullUrl = refreshUrl,
+            request = RestoredSessionRefreshRequest(refreshToken = "secret-rt")
+        )
+        assertEquals(307, refreshResp.code())
+
+        assertEquals(
+            listOf(
+                "https://backend-a.example.com/api/auth/restore-credential/revoke",
+                "https://backend-a.example.com/api/auth/restore-credential/refresh"
+            ),
+            dispatchedUrls
+        )
     }
 
     @Test

@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.friesoft.porturl.client.model.RestoreCredentialRevokeRequest
 import org.friesoft.porturl.client.model.RestoredSessionRefreshRequest
 import org.friesoft.porturl.client.model.RestoredSessionResponse
 import org.friesoft.porturl.data.repository.SettingsRepository
@@ -36,6 +37,7 @@ interface PinnedRestoreRefreshApi {
 @Singleton
 class RestoredSessionRefresher @Inject constructor(
     private val pinnedRefreshApi: PinnedRestoreRefreshApi,
+    private val pinnedRevokeApi: PinnedRestoreRevokeApi,
     private val authStateManager: AuthStateManager,
     private val settingsRepository: SettingsRepository
 ) {
@@ -117,6 +119,10 @@ class RestoredSessionRefresher @Inject constructor(
         currentBackendUrl: String,
         startGeneration: Long
     ): RefreshResult {
+        if (!authStateManager.isSecureStorageAvailable) {
+            Log.w(TAG, "Skipping restored session refresh because secure storage is unavailable")
+            return RefreshResult.TransientError(IOException("Secure storage unavailable for token refresh"))
+        }
         val issuingBackendUrl = latest.backendUrl.ifBlank { currentBackendUrl }
         val pinnedRefreshUrl = buildPinnedRefreshUrl(issuingBackendUrl)
             ?: return RefreshResult.SessionExpired(startGeneration)
@@ -155,20 +161,16 @@ class RestoredSessionRefresher @Inject constructor(
                 Log.d(TAG, "Restored session access token refreshed")
                 return RefreshResult.Success(refreshed, startGeneration)
             }
+            // The issuer already rotated the refresh token and invalidated the previous one, but
+            // Android could not adopt the replacement (either due to a competing logout/login or a
+            // secure-persistence refusal). Immediately reconcile with the issuing backend and fall
+            // back to the durable revocation queue if the immediate revoke does not confirm.
+            reconcileUnadoptedRotatedToken(refreshed)
             if (authStateManager.currentSessionGeneration != startGeneration) {
-                // An in-flight refresh rotated the server token after logout or backend switch;
-                // enqueue the newly issued refresh token so the issuing backend still revokes it.
-                authStateManager.enqueuePendingBackendRevocation(
-                    PendingBackendRevocation(
-                        credentialId = refreshed.credentialId,
-                        refreshToken = refreshed.refreshToken,
-                        backendUrl = refreshed.backendUrl,
-                        requiresAuth = false
-                    )
-                )
                 return RefreshResult.StaleSession
             }
-            return RefreshResult.TransientError(IOException("Failed to securely persist refreshed session"))
+            Log.w(TAG, "Secure persistence refused rotated restored session; expiring session after issuer reconciliation")
+            return RefreshResult.SessionExpired(startGeneration)
         }
         if (response.code() == 401 || response.code() == 403) {
             Log.w(TAG, "Restored session refresh rejected (${response.code()}); session expired")
@@ -180,6 +182,38 @@ class RestoredSessionRefresher @Inject constructor(
         }
         Log.w(TAG, "Transient HTTP error refreshing restored session: ${response.code()}")
         return RefreshResult.TransientError(IOException("HTTP ${response.code()} refreshing restored session"))
+    }
+
+    private fun reconcileUnadoptedRotatedToken(refreshed: RestoredSession) {
+        val pinnedRevokeUrl = RestoreCredentialManager.buildPinnedRevokeUrl(refreshed.backendUrl)
+        val confirmed = if (pinnedRevokeUrl != null) {
+            runCatching {
+                val resp = runBlocking {
+                    pinnedRevokeApi.revokeRestoreCredential(
+                        fullUrl = pinnedRevokeUrl,
+                        request = RestoreCredentialRevokeRequest(
+                            credentialId = refreshed.credentialId,
+                            refreshToken = refreshed.refreshToken
+                        ),
+                        authorization = null
+                    )
+                }
+                RestoreCredentialManager.classifyRevokeResponse(resp.code(), useAuthenticatedApi = false) ==
+                    RestoreCredentialManager.RevokeOutcome.CONFIRMED
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!confirmed) {
+            authStateManager.enqueuePendingBackendRevocation(
+                PendingBackendRevocation(
+                    credentialId = refreshed.credentialId,
+                    refreshToken = refreshed.refreshToken,
+                    backendUrl = refreshed.backendUrl,
+                    requiresAuth = false
+                )
+            )
+        }
     }
 
     private fun resolveCurrentBackendUrl(): String = runBlocking {

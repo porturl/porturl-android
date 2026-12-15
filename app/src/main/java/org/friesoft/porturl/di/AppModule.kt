@@ -324,15 +324,33 @@ object AppModule {
 
     @Singleton
     @Provides
+    @Named("pinned_no_redirect_client")
+    fun providePinnedNoRedirectOkHttpClient(
+        @Named("unauthenticated_client") baseClient: OkHttpClient
+    ): OkHttpClient = baseClient.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    @Singleton
+    @Provides
+    @Named("pinned_no_redirect_retrofit")
+    fun providePinnedNoRedirectRetrofit(
+        @Named("pinned_no_redirect_client") okHttpClient: OkHttpClient,
+        json: Json
+    ): Retrofit = createRetrofit(okHttpClient, json)
+
+    @Singleton
+    @Provides
     fun providePinnedRestoreRefreshApi(
-        @Named("unauthenticated_retrofit") retrofit: Retrofit
+        @Named("pinned_no_redirect_retrofit") retrofit: Retrofit
     ): org.friesoft.porturl.data.auth.PinnedRestoreRefreshApi =
         retrofit.create(org.friesoft.porturl.data.auth.PinnedRestoreRefreshApi::class.java)
 
     @Singleton
     @Provides
     fun providePinnedRestoreRevokeApi(
-        @Named("unauthenticated_retrofit") retrofit: Retrofit
+        @Named("pinned_no_redirect_retrofit") retrofit: Retrofit
     ): org.friesoft.porturl.data.auth.PinnedRestoreRevokeApi =
         retrofit.create(org.friesoft.porturl.data.auth.PinnedRestoreRevokeApi::class.java)
 

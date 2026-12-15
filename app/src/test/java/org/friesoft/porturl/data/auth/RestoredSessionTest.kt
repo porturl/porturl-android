@@ -195,4 +195,68 @@ class RestoredSessionTest {
             RestoreCredentialManager.classifyRevokeResponse(503, useAuthenticatedApi = false)
         )
     }
+
+    @Test
+    fun `PendingRevocationQueueLogic collapses rotated tokens without silently evicting distinct entries`() {
+        val initial = (1..25).map { i ->
+            PendingBackendRevocation(
+                credentialId = "cred-$i",
+                refreshToken = null,
+                backendUrl = "https://backend-$i.example.com/",
+                accountSubject = "sub-$i",
+                requiresAuth = true
+            )
+        }
+        val rotated1 = PendingBackendRevocation(
+            credentialId = "cred-rot",
+            refreshToken = "rt-old",
+            backendUrl = "https://Backend-Rot.example.com/TeamA/",
+            accountSubject = "sub-rot",
+            requiresAuth = false
+        )
+        val rotated2 = rotated1.copy(refreshToken = "rt-new")
+
+        val merged1 = PendingRevocationQueueLogic.merge(initial, listOf(rotated1))
+        assertEquals(26, merged1.size)
+
+        val merged2 = PendingRevocationQueueLogic.merge(merged1, listOf(rotated2))
+        assertEquals(26, merged2.size)
+        assertTrue(merged2.any { it.credentialId == "cred-1" })
+        assertTrue(merged2.any { it.credentialId == "cred-rot" && it.refreshToken == "rt-new" })
+        assertFalse(merged2.any { it.refreshToken == "rt-old" })
+    }
+
+    @Test
+    fun `PendingRevocationQueueLogic partitions secret vs auth entries and promotes recovery metadata on Keystore reset`() {
+        val authEntry = PendingBackendRevocation(
+            credentialId = "cred-auth",
+            refreshToken = null,
+            backendUrl = "https://backend-a.example.com",
+            accountSubject = "sub-a",
+            requiresAuth = true
+        )
+        val secretEntry = PendingBackendRevocation(
+            credentialId = "cred-secret",
+            refreshToken = "super-secret-refresh-token",
+            backendUrl = "https://backend-b.example.com/TeamB/",
+            accountSubject = "sub-b",
+            requiresAuth = false
+        )
+
+        val (authList, secretList) = PendingRevocationQueueLogic.partitionForStorage(listOf(authEntry, secretEntry))
+        assertEquals(listOf(authEntry), authList)
+        assertEquals(listOf(secretEntry), secretList)
+
+        val recoveryMeta = PendingRevocationQueueLogic.extractRecoveryMetadata(secretList)
+        assertEquals(1, recoveryMeta.size)
+        assertEquals("cred-secret", recoveryMeta.single().credentialId)
+        assertEquals(null, recoveryMeta.single().refreshToken)
+        assertEquals("https://backend-b.example.com/TeamB", recoveryMeta.single().backendUrl)
+        assertTrue(recoveryMeta.single().requiresAuth)
+
+        val promoted = PendingRevocationQueueLogic.promoteLostEncryptedEntries(authList, recoveryMeta)
+        assertEquals(2, promoted.size)
+        assertTrue(promoted.any { it.credentialId == "cred-auth" && it.requiresAuth })
+        assertTrue(promoted.any { it.credentialId == "cred-secret" && it.requiresAuth && it.refreshToken == null })
+    }
 }

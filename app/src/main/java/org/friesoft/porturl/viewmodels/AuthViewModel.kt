@@ -100,6 +100,7 @@ class AuthViewModel @Inject constructor(
 
     private var authExchangeJob: kotlinx.coroutines.Job? = null
     private var restoreBackfillJob: kotlinx.coroutines.Job? = null
+    private var pendingLoginBackendUrl: String? = null
 
     val backendUrl: StateFlow<String> = settingsRepository.backendUrl
         .stateIn(
@@ -141,6 +142,17 @@ class AuthViewModel @Inject constructor(
         }
 
         viewModelScope.launch {
+            if (!demoModeManager.isDemoMode.value && authStateManager.hasPendingLocalAuthClear()) {
+                val localCleared = authStateManager.retryPendingLocalAuthClearIfNeeded()
+                restoreCredentialManager.clearRestoreCredential(revokeOnServer = false)
+                _authState.value = AuthState()
+                _hasRestoredSession.value = false
+                _isRestoringSession.value = false
+                if (!localCleared) {
+                    Log.w("AuthViewModel", "Pending durable local auth clear still incomplete at startup")
+                }
+                return@launch
+            }
             val currentAuthState = authStateManager.current
             _authState.value = currentAuthState
             _hasRestoredSession.value = authStateManager.currentRestoredSession != null
@@ -442,6 +454,9 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 clearLoginError()
+                pendingLoginBackendUrl = org.friesoft.porturl.data.auth.RestoredSession.normalizeBackendUrl(
+                    settingsRepository.backendUrl.first()
+                )
                 authService.performAuthorizationRequest(launcher)
             } catch (e: Exception) {
                 Log.e("AuthViewModel", "Login failed: Could not get SSO config from backend.", e)
@@ -454,10 +469,17 @@ class AuthViewModel @Inject constructor(
         if (demoModeManager.isDemoMode.value) return
         authExchangeJob?.cancel()
         authExchangeJob = viewModelScope.launch {
+            val loginBackendUrl = pendingLoginBackendUrl
+                ?: runCatching {
+                    org.friesoft.porturl.data.auth.RestoredSession.normalizeBackendUrl(
+                        settingsRepository.backendUrl.first()
+                    )
+                }.getOrNull()
+            pendingLoginBackendUrl = null
             val authState = authService.handleAuthorizationResponse(intent)
             if (demoModeManager.isDemoMode.value) return@launch
             try {
-                authStateManager.replace(authState)
+                authStateManager.replace(authState, backendUrl = loginBackendUrl)
             } catch (e: IllegalStateException) {
                 Log.e("AuthViewModel", "Failed to securely persist AuthState after login", e)
                 _loginError.value = R.string.authviewmodel_error_could_not_connect_backend
@@ -498,35 +520,26 @@ class AuthViewModel @Inject constructor(
             try {
                 val currentState = authStateManager.current
                 val idToken = if (currentState.isAuthorized) currentState.idToken else null
-                val restoredSession = authStateManager.currentRestoredSession
 
-                if (restoredSession != null && !currentState.isAuthorized) {
-                    // Immediately invalidate local state + generation while atomically queueing the
-                    // issuer-side revocation so offline sign-outs or process kills still revoke on retry.
-                    val capturedCredentialId = restoredSession.credentialId
-                    val capturedRefreshToken = restoredSession.refreshToken
-                    val capturedBackendUrl = restoredSession.backendUrl
-                    authStateManager.clearAuthState(
-                        markPendingRestoreClear = true,
-                        pendingRevocation = org.friesoft.porturl.data.auth.PendingBackendRevocation(
-                            credentialId = capturedCredentialId,
-                            refreshToken = capturedRefreshToken,
-                            backendUrl = org.friesoft.porturl.data.auth.RestoredSession.normalizeBackendUrl(capturedBackendUrl),
-                            requiresAuth = false
-                        )
-                    )
+                if (authStateManager.currentRestoredSession != null && !currentState.isAuthorized) {
+                    // Atomically capture the exact restored session being cleared under AuthStateManager's
+                    // lock, enqueue its issuer-side revocation, and clear local auth state so an in-flight
+                    // refresh cannot rotate the token between capture and clear.
+                    val clearResult = authStateManager.clearAuthStateForLogout(markPendingRestoreClear = true)
                     _authState.value = AuthState()
                     _hasRestoredSession.value = false
                     _isAdmin.value = false
                     _userRoles.value = emptyList()
                     _currentUser.value = null
 
+                    val clearedSession = clearResult.clearedRestoredSession
                     restoreCredentialManager.clearRestoreCredential(
                         revokeOnServer = false,
-                        credentialIdOverride = capturedCredentialId,
-                        refreshTokenOverride = capturedRefreshToken,
-                        backendUrlOverride = capturedBackendUrl,
-                        useAuthenticatedRevoke = false
+                        credentialIdOverride = clearedSession?.credentialId,
+                        refreshTokenOverride = clearedSession?.refreshToken,
+                        backendUrlOverride = clearedSession?.backendUrl,
+                        useAuthenticatedRevoke = false,
+                        priorRevocationPersisted = clearResult.revocationPersisted
                     )
                 } else {
                     // Primary AppAuth session: revoke while Bearer token is still present, then launch
