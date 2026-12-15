@@ -93,6 +93,7 @@ class RestoredSessionRefresherPinnedBackendTest {
     fun `pinned revoke request is never redirected to backend B when backend changes before dispatch`() = runBlocking {
         val activeBackendUrl = AtomicReference("https://backend-a.example.com/TeamA")
         val dispatchedUrls = mutableListOf<String>()
+        val dispatchedAuthHeaders = mutableListOf<String?>()
 
         val dynamicBaseUrlInterceptor = DynamicBaseUrlInterceptor { activeBackendUrl.get() }
         val okHttpClient = OkHttpClient.Builder()
@@ -100,6 +101,7 @@ class RestoredSessionRefresherPinnedBackendTest {
             .addInterceptor { chain ->
                 val req = chain.request()
                 dispatchedUrls.add(req.url.toString())
+                dispatchedAuthHeaders.add(req.header("Authorization"))
                 Response.Builder()
                     .request(req)
                     .protocol(Protocol.HTTP_1_1)
@@ -122,21 +124,35 @@ class RestoredSessionRefresherPinnedBackendTest {
         val pinnedUrlForA = RestoreCredentialManager.buildPinnedRevokeUrl("https://backend-a.example.com/TeamA")!!
         activeBackendUrl.set("https://backend-b.example.com/Other")
 
-        val pinnedResponse = pinnedRevokeApi.revokeRestoreCredential(
+        val pinnedAnonymousResponse = pinnedRevokeApi.revokeRestoreCredential(
             fullUrl = pinnedUrlForA,
             request = RestoreCredentialRevokeRequest(credentialId = "cred-a", refreshToken = "secret-rt-a")
         )
-        assertTrue(pinnedResponse.isSuccessful)
+        assertTrue(pinnedAnonymousResponse.isSuccessful)
         assertEquals(
             "https://backend-a.example.com/TeamA/api/auth/restore-credential/revoke",
-            dispatchedUrls.single()
+            dispatchedUrls.last()
         )
+        assertNull(dispatchedAuthHeaders.last())
+
+        val pinnedAuthResponse = pinnedRevokeApi.revokeRestoreCredential(
+            fullUrl = pinnedUrlForA,
+            request = RestoreCredentialRevokeRequest(credentialId = "cred-a"),
+            authorization = "Bearer bound-token-for-A"
+        )
+        assertTrue(pinnedAuthResponse.isSuccessful)
+        assertEquals(
+            "https://backend-a.example.com/TeamA/api/auth/restore-credential/revoke",
+            dispatchedUrls.last()
+        )
+        assertEquals("Bearer bound-token-for-A", dispatchedAuthHeaders.last())
 
         unpinnedApi.revokeRestoreCredential(RestoreCredentialRevokeRequest(credentialId = "cred-b"))
         assertEquals(
             "https://backend-b.example.com/Other/api/auth/restore-credential/revoke",
             dispatchedUrls.last()
         )
+        assertNull(dispatchedAuthHeaders.last())
     }
 
     @Test

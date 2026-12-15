@@ -135,6 +135,12 @@ class AuthViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
+            if (!demoModeManager.isDemoMode.value) {
+                restoreCredentialManager.flushPendingBackendRevocations()
+            }
+        }
+
+        viewModelScope.launch {
             val currentAuthState = authStateManager.current
             _authState.value = currentAuthState
             _hasRestoredSession.value = authStateManager.currentRestoredSession != null
@@ -240,14 +246,17 @@ class AuthViewModel @Inject constructor(
                 _isAdmin.value = false
                 _userRoles.value = emptyList()
                 _showSessionExpiredDialog.value = true
-                // Flush any queued issuer-side revocation and clear local restore credential
-                // only if no successor login has started since expiration
+                // Clear local restore credential only if no successor login has started since
+                // expiration, and drain any durably queued issuer-side revocations separately
+                // so unreachable backends never block provider cleanup.
                 launch {
                     restoreCredentialManager.clearRestoreCredential(
-                        revokeOnServer = true,
-                        useAuthenticatedRevoke = false,
+                        revokeOnServer = false,
                         expectedGeneration = event.expiredGeneration
                     )
+                }
+                launch {
+                    restoreCredentialManager.flushPendingBackendRevocations()
                 }
             }
         }
@@ -462,6 +471,9 @@ class AuthViewModel @Inject constructor(
             fetchCurrentUser()
             checkIsAdminInternal()
             if (authState.isAuthorized) {
+                launch {
+                    restoreCredentialManager.flushPendingBackendRevocations()
+                }
                 scheduleRestoreCredentialBackfill()
             }
         }
@@ -510,7 +522,7 @@ class AuthViewModel @Inject constructor(
                     _currentUser.value = null
 
                     restoreCredentialManager.clearRestoreCredential(
-                        revokeOnServer = true,
+                        revokeOnServer = false,
                         credentialIdOverride = capturedCredentialId,
                         refreshTokenOverride = capturedRefreshToken,
                         backendUrlOverride = capturedBackendUrl,
@@ -538,6 +550,9 @@ class AuthViewModel @Inject constructor(
                 checkBackendUrlValid()
             } finally {
                 restoreCredentialManager.endLogout()
+                viewModelScope.launch {
+                    restoreCredentialManager.flushPendingBackendRevocations()
+                }
             }
         }
     }
