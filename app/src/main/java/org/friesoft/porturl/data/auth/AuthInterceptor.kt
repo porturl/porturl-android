@@ -62,7 +62,7 @@ class AuthInterceptor @Inject constructor(
         }
 
         if (authStateManager.currentRestoredSession != null) {
-            return proceedWithRestoredSession(chain, originalRequest)
+            return proceedWithRestoredSession(chain, originalRequest, startGeneration)
         }
 
         return chain.proceed(originalRequest)
@@ -91,13 +91,18 @@ class AuthInterceptor @Inject constructor(
                             transientRefreshError = ex
                         }
                     } else if (accessToken != null) {
-                        if (authStateManager.replaceIfGenerationMatches(startGeneration, authState)) {
-                            Log.d(TAG, "Fresh token obtained: ${accessToken.take(10)}...")
-                            newRequest = chain.request().newBuilder()
-                                .header("Authorization", "Bearer $accessToken")
-                                .build()
-                        } else {
-                            Log.d(TAG, "Discarding stale AppAuth token refresh due to session generation change")
+                        try {
+                            if (authStateManager.replaceIfGenerationMatches(startGeneration, authState)) {
+                                Log.d(TAG, "Fresh token obtained: ${accessToken.take(10)}...")
+                                newRequest = chain.request().newBuilder()
+                                    .header("Authorization", "Bearer $accessToken")
+                                    .build()
+                            } else {
+                                Log.d(TAG, "Discarding stale AppAuth token refresh due to session generation change")
+                            }
+                        } catch (persistEx: IllegalStateException) {
+                            Log.e(TAG, "Failed to securely persist refreshed AppAuth state", persistEx)
+                            transientRefreshError = persistEx
                         }
                     } else {
                         Log.w(TAG, "No access token and no exception.")
@@ -112,7 +117,7 @@ class AuthInterceptor @Inject constructor(
         }
 
         transientRefreshError?.let { error ->
-            throw IOException("Token refresh failed due to connectivity error", error)
+            throw IOException("Token refresh failed", error)
         }
 
         newRequest?.let { request = it }
@@ -121,9 +126,13 @@ class AuthInterceptor @Inject constructor(
 
     private fun proceedWithRestoredSession(
         chain: Interceptor.Chain,
-        originalRequest: okhttp3.Request
+        originalRequest: okhttp3.Request,
+        startGeneration: Long
     ): Response {
-        val initialResult = restoredSessionRefresher.ensureFreshAccessToken(forceRefresh = false)
+        val initialResult = restoredSessionRefresher.ensureFreshAccessToken(
+            forceRefresh = false,
+            expectedGeneration = startGeneration
+        )
         val initialSuccess = when (initialResult) {
             is RestoredSessionRefresher.RefreshResult.Success -> initialResult
             is RestoredSessionRefresher.RefreshResult.SessionExpired -> {

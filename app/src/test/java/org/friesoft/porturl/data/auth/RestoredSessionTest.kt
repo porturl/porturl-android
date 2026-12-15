@@ -119,4 +119,46 @@ class RestoredSessionTest {
         collector.cancel()
         assertEquals(listOf(SessionExpiredEvent(7L)), received)
     }
+
+    @Test
+    fun `canUseAuthenticatedRevoke blocks sending backend B bearer token to surviving backend A marker`() {
+        val markerForA = RestoreCredentialManager.LocalSyncMarker(
+            credentialId = "cred-a",
+            backendUrl = "https://backend-a.example.com/TeamA",
+            accountSubject = "kc-user-a"
+        )
+
+        // Matching backend and account subject -> allowed
+        assertTrue(
+            RestoreCredentialManager.canUseAuthenticatedRevoke(
+                issuingBackendUrl = "https://backend-a.example.com/TeamA/",
+                currentBackendUrl = "https://backend-a.example.com/TeamA",
+                marker = markerForA,
+                credentialIdOverride = null,
+                currentAccountSubject = "kc-user-a"
+            )
+        )
+
+        // Stale marker from backend A while signed into backend B -> blocked
+        assertFalse(
+            RestoreCredentialManager.canUseAuthenticatedRevoke(
+                issuingBackendUrl = markerForA.backendUrl,
+                currentBackendUrl = "https://backend-b.example.com",
+                marker = markerForA,
+                credentialIdOverride = null,
+                currentAccountSubject = "kc-user-b"
+            )
+        )
+
+        // Same backend but different signed-in account subject -> blocked
+        assertFalse(
+            RestoreCredentialManager.canUseAuthenticatedRevoke(
+                issuingBackendUrl = markerForA.backendUrl,
+                currentBackendUrl = "https://backend-a.example.com/TeamA",
+                marker = markerForA,
+                credentialIdOverride = null,
+                currentAccountSubject = "kc-user-b"
+            )
+        )
+    }
 }

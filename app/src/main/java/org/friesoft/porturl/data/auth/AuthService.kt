@@ -137,7 +137,10 @@ class AuthService @Inject constructor(
         val state = authStateManager.current
         if (!state.isAuthorized && authStateManager.currentRestoredSession != null) {
             val result = withContext(ioDispatcher) {
-                restoredSessionRefresher.ensureFreshAccessToken(forceRefresh = true)
+                restoredSessionRefresher.ensureFreshAccessToken(
+                    forceRefresh = true,
+                    expectedGeneration = startGeneration
+                )
             }
             when (result) {
                 is RestoredSessionRefresher.RefreshResult.Success -> return

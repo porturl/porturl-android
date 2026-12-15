@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.annotation.AnyThread
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -86,6 +87,8 @@ class AuthStateManager private constructor(private val context: Context) {
     private val currentRestoredSessionRef: AtomicReference<RestoredSession?> = AtomicReference(null)
     @Volatile
     private var restoredSessionLoaded = false
+    @Volatile
+    private var pendingRestoreClearCached: Boolean? = null
     private val aead: Aead?
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -93,36 +96,47 @@ class AuthStateManager private constructor(private val context: Context) {
         aead = initializeAead()
     }
 
-    private fun pendingRestoreClearFile(): java.io.File =
-        java.io.File(context.noBackupFilesDir, PENDING_RESTORE_CLEAR_FILE_NAME)
-
     @AnyThread
     fun markPendingRestoreCredentialClear() = synchronized(stateLock) {
+        pendingRestoreClearCached = true
         runCatching {
-            val file = pendingRestoreClearFile()
-            file.parentFile?.mkdirs()
-            if (!file.exists()) {
-                file.writeText("pending", Charsets.UTF_8)
+            runBlocking {
+                context.dataStore.edit { prefs ->
+                    prefs[KEY_PENDING_RESTORE_CLEAR] = true
+                }
             }
         }.onFailure { e ->
-            Log.w(TAG, "Failed to persist pending restore credential clear marker", e)
+            Log.w(TAG, "Failed to persist pending restore credential clear flag in DataStore", e)
         }
     }
 
     @AnyThread
     fun hasPendingRestoreCredentialClear(): Boolean = synchronized(stateLock) {
-        pendingRestoreClearFile().exists()
+        pendingRestoreClearCached?.let { return it }
+        val stored = try {
+            runBlocking {
+                context.dataStore.data.map { it[KEY_PENDING_RESTORE_CLEAR] ?: false }.first()
+            }
+        } catch (e: Exception) {
+            // Fail closed: if the auth DataStore cannot be read, suppress silent restore until clear succeeds
+            Log.w(TAG, "Failed to read pending restore credential clear flag; suppressing silent restore", e)
+            return true
+        }
+        pendingRestoreClearCached = stored
+        stored
     }
 
     @AnyThread
     fun clearPendingRestoreCredentialClear() = synchronized(stateLock) {
         runCatching {
-            val file = pendingRestoreClearFile()
-            if (file.exists() && !file.delete()) {
-                Log.w(TAG, "Failed to delete pending restore credential clear marker at ${file.absolutePath}")
+            runBlocking {
+                context.dataStore.edit { prefs ->
+                    prefs.remove(KEY_PENDING_RESTORE_CLEAR)
+                }
             }
+            pendingRestoreClearCached = false
         }.onFailure { e ->
-            Log.w(TAG, "Failed to delete pending restore credential clear marker", e)
+            Log.w(TAG, "Failed to clear pending restore credential clear flag in DataStore", e)
         }
     }
 
@@ -255,7 +269,7 @@ class AuthStateManager private constructor(private val context: Context) {
             return false
         }
         if (!writeState(state, clearRestoredSession = state.isAuthorized)) {
-            return false
+            throw IllegalStateException("Failed to persist AuthState securely")
         }
         currentAuthState.set(state)
         if (state.isAuthorized) {
@@ -321,11 +335,11 @@ class AuthStateManager private constructor(private val context: Context) {
 
     @AnyThread
     fun clearAuthState(markPendingRestoreClear: Boolean = true): Long = synchronized(stateLock) {
+        clearPersistedAuthEntries(markPendingRestoreClear = markPendingRestoreClear)
         if (markPendingRestoreClear) {
-            markPendingRestoreCredentialClear()
+            pendingRestoreClearCached = true
         }
         val newGeneration = sessionGeneration.incrementAndGet()
-        clearPersistedAuthEntries()
         currentAuthState.set(AuthState())
         currentRestoredSessionRef.set(null)
         restoredSessionLoaded = true
@@ -334,8 +348,9 @@ class AuthStateManager private constructor(private val context: Context) {
 
     /**
      * Clears local authentication state only if [sessionGeneration] still equals [expectedGeneration].
-     * Always persists the durable pending-restore-clear marker before clearing local tokens so a
-     * surviving Credential Manager restore key cannot silently re-authenticate on next startup.
+     * Atomically persists the durable pending-restore-clear flag in the same DataStore transaction
+     * that removes local auth tokens so a surviving Credential Manager restore key cannot silently
+     * re-authenticate on next startup even if provider cleanup is interrupted.
      *
      * @return the new post-clear session generation if cleared, or `null` if the generation was stale.
      */
@@ -345,9 +360,9 @@ class AuthStateManager private constructor(private val context: Context) {
             Log.d(TAG, "Ignoring stale session expiration due to generation change")
             return null
         }
-        markPendingRestoreCredentialClear()
+        clearPersistedAuthEntries(markPendingRestoreClear = true)
+        pendingRestoreClearCached = true
         val newGeneration = sessionGeneration.incrementAndGet()
-        clearPersistedAuthEntries()
         currentAuthState.set(AuthState())
         currentRestoredSessionRef.set(null)
         restoredSessionLoaded = true
@@ -414,9 +429,12 @@ class AuthStateManager private constructor(private val context: Context) {
         }
     }
 
-    private fun clearPersistedAuthEntries() {
+    private fun clearPersistedAuthEntries(markPendingRestoreClear: Boolean) {
         runBlocking {
             context.dataStore.edit {
+                if (markPendingRestoreClear) {
+                    it[KEY_PENDING_RESTORE_CLEAR] = true
+                }
                 it.remove(KEY_STATE_ENCRYPTED)
                 it.remove(KEY_RESTORED_SESSION_ENCRYPTED)
             }
@@ -524,7 +542,6 @@ class AuthStateManager private constructor(private val context: Context) {
         private const val PREF_FILE_NAME = "tink_key"
         private const val MASTER_KEY_ALIAS = "tink_master_key"
         private const val MASTER_KEY_URI = "android-keystore://$MASTER_KEY_ALIAS"
-        private const val PENDING_RESTORE_CLEAR_FILE_NAME = "restore_credential_pending_clear"
 
         private val INSTANCE_REF = AtomicReference(WeakReference<AuthStateManager>(null))
 
@@ -540,5 +557,6 @@ class AuthStateManager private constructor(private val context: Context) {
 
         private val KEY_STATE_ENCRYPTED = stringPreferencesKey("state_encrypted")
         private val KEY_RESTORED_SESSION_ENCRYPTED = stringPreferencesKey("restored_session_encrypted")
+        private val KEY_PENDING_RESTORE_CLEAR = booleanPreferencesKey("pending_restore_clear")
     }
 }

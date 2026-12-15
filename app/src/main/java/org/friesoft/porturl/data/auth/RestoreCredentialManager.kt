@@ -459,7 +459,24 @@ class RestoreCredentialManager @Inject constructor(
             val useAuth = useAuthenticatedRevoke ?: authStateManager.isAuthenticated
 
             if (revokeOnServer && (credentialId != null || refreshToken != null)) {
-                revokeOnBackend(credentialId, refreshToken, useAuth, issuingBackendUrl)
+                if (useAuth) {
+                    val currentBackendUrl = RestoredSession.normalizeBackendUrl(settingsRepository.backendUrl.first())
+                    val currentSubject = currentKeycloakAccountSubject()
+                    if (canUseAuthenticatedRevoke(
+                            issuingBackendUrl = issuingBackendUrl,
+                            currentBackendUrl = currentBackendUrl,
+                            marker = marker,
+                            credentialIdOverride = credentialIdOverride,
+                            currentAccountSubject = currentSubject
+                        )
+                    ) {
+                        revokeOnBackend(credentialId, refreshToken, useAuthenticatedApi = true, issuingBackendUrl = currentBackendUrl)
+                    } else {
+                        Log.i(TAG, "Deferring authenticated backend revoke: restore marker is not bound to current backend/account")
+                    }
+                } else {
+                    revokeOnBackend(credentialId, refreshToken, useAuthenticatedApi = false, issuingBackendUrl = issuingBackendUrl)
+                }
             }
             if (expectedGeneration != null && authStateManager.currentSessionGeneration != expectedGeneration) {
                 Log.d(TAG, "Skipping Credential Manager clear because a newer session became active")
@@ -544,6 +561,29 @@ class RestoreCredentialManager @Inject constructor(
         private const val TAG = "RestoreCredentialMgr"
         private const val MARKER_FILE_NAME = "restore_credential_sync.json"
         internal const val REVOKE_ENDPOINT_PATH = "api/auth/restore-credential/revoke"
+
+        /**
+         * Ensures an authenticated revoke only dispatches the current session's bearer token when
+         * the credential being revoked is bound to the currently configured backend (and, when
+         * sourced from the local sync marker, to the current authenticated account subject).
+         */
+        internal fun canUseAuthenticatedRevoke(
+            issuingBackendUrl: String?,
+            currentBackendUrl: String,
+            marker: LocalSyncMarker?,
+            credentialIdOverride: String?,
+            currentAccountSubject: String
+        ): Boolean {
+            val normalizedCurrent = RestoredSession.normalizeBackendUrl(currentBackendUrl)
+            val normalizedIssuing = RestoredSession.normalizeBackendUrl(issuingBackendUrl.orEmpty())
+            if (normalizedCurrent.isEmpty() || normalizedIssuing != normalizedCurrent) {
+                return false
+            }
+            if (credentialIdOverride == null) {
+                return marker != null && marker.matches(normalizedCurrent, currentAccountSubject)
+            }
+            return true
+        }
 
         internal fun buildPinnedRevokeUrl(backendUrl: String): String? {
             val trimmed = backendUrl.trim()
