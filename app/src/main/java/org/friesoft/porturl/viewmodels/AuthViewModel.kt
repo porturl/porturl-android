@@ -474,8 +474,8 @@ class AuthViewModel @Inject constructor(
                     Log.w("AuthViewModel", "Missing authorization transaction backend binding; requiring a fresh login")
                 }
                 _loginError.value = R.string.authviewmodel_error_could_not_connect_backend
-                _authState.value = AuthState()
-                _hasRestoredSession.value = false
+                _authState.value = authStateManager.current
+                _hasRestoredSession.value = authStateManager.currentRestoredSession != null
                 return@launch
             }
             try {
@@ -483,8 +483,8 @@ class AuthViewModel @Inject constructor(
             } catch (e: IllegalStateException) {
                 Log.e("AuthViewModel", "Failed to securely persist AuthState after login", e)
                 _loginError.value = R.string.authviewmodel_error_could_not_connect_backend
-                _authState.value = AuthState()
-                _hasRestoredSession.value = false
+                _authState.value = authStateManager.current
+                _hasRestoredSession.value = authStateManager.currentRestoredSession != null
                 return@launch
             }
             _authState.value = authState

@@ -195,15 +195,16 @@ class AuthService @Inject constructor(
                 if (!latestState.isAuthorized || latestState.refreshToken == null) {
                     return@synchronized null
                 }
+                val workingCopy = AuthState.jsonDeserialize(latestState.jsonSerializeString())
                 val latch = java.util.concurrent.CountDownLatch(1)
                 var failure: Exception? = null
                 try {
-                    val request = latestState.createTokenRefreshRequest()
+                    val request = workingCopy.createTokenRefreshRequest()
                     authService.performTokenRequest(request) { response, ex ->
                         try {
                             if (response != null) {
-                                latestState.update(response, null)
-                                if (authStateManager.replaceIfGenerationMatches(startGeneration, latestState)) {
+                                workingCopy.update(response, null)
+                                if (authStateManager.replaceIfGenerationMatches(startGeneration, workingCopy)) {
                                     android.util.Log.d("AuthService", "Forced token refresh successful")
                                 } else {
                                     android.util.Log.d("AuthService", "Discarding stale forced token refresh due to generation change")
