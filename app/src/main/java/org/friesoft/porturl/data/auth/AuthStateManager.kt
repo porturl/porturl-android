@@ -144,6 +144,8 @@ data class PendingBackendRevocation(
 data class LogoutClearResult(
     val newGeneration: Long,
     val clearedRestoredSession: RestoredSession?,
+    val clearedAppAuthState: AuthState? = null,
+    val clearedAppAuthBackendUrl: String? = null,
     val revocationPersisted: Boolean,
     val localAuthClearedDurably: Boolean
 )
@@ -1459,14 +1461,16 @@ class AuthStateManager private constructor(private val context: Context) {
     }
 
     /**
-     * Atomically captures the active [RestoredSession] (if any) under [stateLock], queues its
-     * issuer-side revocation, clears persisted & in-memory auth tokens, and advances
-     * [sessionGeneration] so an in-flight refresh cannot rotate the token between capture and clear.
+     * Atomically captures the active [RestoredSession] and/or AppAuth [AuthState] under
+     * [stateLock], queues issuer-side revocation (from either the active restored session or local
+     * sync marker), clears persisted & in-memory auth tokens, marks pending provider clear, and
+     * advances [sessionGeneration] so an in-flight refresh or process kill cannot resume the session.
      */
     @AnyThread
     fun clearAuthStateForLogout(markPendingRestoreClear: Boolean = true): LogoutClearResult = synchronized(stateLock) {
         val activeRestored = currentRestoredSession
         val pendingRevocation = activeRestored?.let { buildRestoredSessionRevocation(it) }
+            ?: readLocalSyncMarkerForExpiryRevocation()
         clearAuthStateLocked(
             markPendingRestoreClear = markPendingRestoreClear,
             pendingRevocation = pendingRevocation,
@@ -1556,6 +1560,10 @@ class AuthStateManager private constructor(private val context: Context) {
         pendingRevocation: PendingBackendRevocation?,
         capturedRestoredSession: RestoredSession? = null
     ): LogoutClearResult {
+        val capturedAppAuthSnapshot = currentAppAuthSnapshot()
+        val clearedAppAuthState = capturedAppAuthSnapshot.state.takeIf { it.isAuthorized }
+        val clearedAppAuthBackendUrl = capturedAppAuthSnapshot.boundBackendUrl.takeIf { clearedAppAuthState != null }
+
         // 1. Reconcile any pending backend-switch invalidation marker BEFORE computing the
         //    revocation payload so we never overwrite a revocation that reconciliation just queued.
         val invalidationReconciled = if (pendingRestoredInvalidationFile().exists()) {
@@ -1644,6 +1652,8 @@ class AuthStateManager private constructor(private val context: Context) {
         return LogoutClearResult(
             newGeneration = newGeneration,
             clearedRestoredSession = effectiveRestoredSession,
+            clearedAppAuthState = clearedAppAuthState,
+            clearedAppAuthBackendUrl = clearedAppAuthBackendUrl,
             revocationPersisted = revocationPersisted,
             localAuthClearedDurably = localAuthClearedDurably
         )

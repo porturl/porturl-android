@@ -6,6 +6,8 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -555,9 +557,14 @@ class AuthViewModel @Inject constructor(
             if (demoModeManager.isDemoMode.value) return@launch
             val boundBackendUrl = result.boundBackendUrl
             val authState = result.authState
-            val currentSelectedUrl = runCatching { settingsRepository.backendUrl.first() }.getOrNull()
-                ?.also { _selectedBackendUrl.value = it }
-                ?: _selectedBackendUrl.value
+            val currentSelectedUrl = try {
+                settingsRepository.backendUrl.first().also { _selectedBackendUrl.value = it }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("AuthViewModel", "Failed to read selected backend URL during authorization callback", e)
+                _selectedBackendUrl.value
+            }
             if (boundBackendUrl == null || !authState.isAuthorized) {
                 if (boundBackendUrl == null) {
                     Log.w("AuthViewModel", "Missing authorization transaction backend binding; requiring a fresh login")
@@ -572,6 +579,10 @@ class AuthViewModel @Inject constructor(
                     "Ignoring authorization response for backend $boundBackendUrl; selected backend is $currentSelectedUrl"
                 )
                 syncAuthStateFromManager(selectedBackendUrl = currentSelectedUrl)
+                return@launch
+            }
+            ensureActive()
+            if (restoreCredentialManager.isLogoutInProgress) {
                 return@launch
             }
             try {
@@ -600,26 +611,23 @@ class AuthViewModel @Inject constructor(
             exitDemoMode()
             return
         }
-        // Immediately block any concurrent or queued restore-credential registration for the full
-        // duration of logout (including OIDC discovery and end-session redirect), and persist a
-        // durable pending-clear marker so a process kill cannot leave a surviving restore key.
+        // Immediately block concurrent registration and cancel in-flight login/backfill jobs, then
+        // atomically clear local auth state + persist the durable pending-clear flag + queue any
+        // issuer revocation BEFORE any provider clear or Keycloak end-session redirect so a process
+        // kill at any point can never resume the signed-out session.
         restoreCredentialManager.beginLogout()
-        authStateManager.markPendingRestoreCredentialClear()
         restoreBackfillJob?.cancel()
         restoreBackfillJob = null
         authExchangeJob?.cancel()
         authExchangeJob = null
+        val clearResult = authStateManager.clearAuthStateForLogout(markPendingRestoreClear = true)
 
         viewModelScope.launch {
             try {
-                val currentState = authStateManager.current
-                val idToken = if (currentState.isAuthorized) currentState.idToken else null
+                val clearedAppAuth = clearResult.clearedAppAuthState
+                val idToken = clearedAppAuth?.idToken
 
-                if (authStateManager.currentRestoredSession != null && !currentState.isAuthorized) {
-                    // Atomically capture the exact restored session being cleared under AuthStateManager's
-                    // lock, enqueue its issuer-side revocation, and clear local auth state so an in-flight
-                    // refresh cannot rotate the token between capture and clear.
-                    val clearResult = authStateManager.clearAuthStateForLogout(markPendingRestoreClear = true)
+                if (clearResult.clearedRestoredSession != null && clearedAppAuth == null) {
                     _authState.value = AuthState()
                     _boundAppAuthBackendUrl.value = null
                     _hasRestoredSession.value = false
@@ -630,17 +638,23 @@ class AuthViewModel @Inject constructor(
                     val clearedSession = clearResult.clearedRestoredSession
                     restoreCredentialManager.clearRestoreCredential(
                         revokeOnServer = false,
-                        credentialIdOverride = clearedSession?.credentialId,
-                        refreshTokenOverride = clearedSession?.refreshToken,
-                        backendUrlOverride = clearedSession?.backendUrl,
+                        credentialIdOverride = clearedSession.credentialId,
+                        refreshTokenOverride = clearedSession.refreshToken,
+                        backendUrlOverride = clearedSession.backendUrl,
                         useAuthenticatedRevoke = false,
                         priorRevocationPersisted = clearResult.revocationPersisted
                     )
                 } else {
-                    // Primary AppAuth session: revoke while Bearer token is still present, then launch
-                    // Keycloak end-session redirect while ProfileScreen's logoutLauncher is still registered,
-                    // and always clear local auth state afterward even if the redirect fails.
-                    val providerCleared = restoreCredentialManager.clearRestoreCredential(revokeOnServer = true)
+                    // Primary AppAuth session: local auth is already durably cleared above, while
+                    // UI state remains mounted until after ProfileScreen's logoutLauncher finishes
+                    // launching the Keycloak end-session redirect.
+                    restoreCredentialManager.clearRestoreCredential(
+                        revokeOnServer = true,
+                        useAuthenticatedRevoke = clearedAppAuth != null,
+                        priorRevocationPersisted = clearResult.revocationPersisted,
+                        detachedAppAuthState = clearedAppAuth,
+                        detachedBoundBackendUrl = clearResult.clearedAppAuthBackendUrl
+                    )
                     if (idToken != null) {
                         runCatching {
                             authService.performEndSessionRequest(idToken, launcher)
@@ -648,7 +662,6 @@ class AuthViewModel @Inject constructor(
                             Log.w("AuthViewModel", "End-session redirect failed during logout", e)
                         }
                     }
-                    authStateManager.clearAuthState(markPendingRestoreClear = !providerCleared)
                     _authState.value = AuthState()
                     _boundAppAuthBackendUrl.value = null
                     _hasRestoredSession.value = false
