@@ -56,10 +56,9 @@ class AuthInterceptor @Inject constructor(
 
     private fun proceedWithAuth(chain: Interceptor.Chain, originalRequest: okhttp3.Request): Response {
         val startGeneration = authStateManager.currentSessionGeneration
-        val startAppAuthSessionId = authStateManager.currentAppAuthSessionId
-        val authState = authStateManager.current
-        if (authState.isAuthorized) {
-            return proceedWithAppAuth(chain, originalRequest, startAppAuthSessionId)
+        val initialAppAuth = authStateManager.currentAppAuthSnapshot()
+        if (initialAppAuth.state.isAuthorized) {
+            return proceedWithAppAuth(chain, originalRequest, initialAppAuth.sessionId)
         }
 
         if (authStateManager.currentRestoredSession != null) {
@@ -98,31 +97,41 @@ class AuthInterceptor @Inject constructor(
                 null
             }
 
-            val baseState: net.openid.appauth.AuthState
+            val activeSnapshot: AuthStateManager.AppAuthSnapshot
             if (pendingForSession != null) {
                 try {
-                    if (!authStateManager.replaceIfAppAuthSessionMatches(startAppAuthSessionId, pendingForSession)) {
+                    val committed = authStateManager.replaceIfAppAuthSessionMatchesSnapshot(
+                        startAppAuthSessionId,
+                        pendingForSession
+                    )
+                    if (committed == null) {
                         authStateManager.clearPendingRefreshedAppAuthIfMatches(pendingPair!!)
                         return@synchronized
                     }
                     authStateManager.clearPendingRefreshedAppAuthIfMatches(pendingPair!!)
-                    baseState = pendingForSession
+                    activeSnapshot = committed
                 } catch (persistEx: IllegalStateException) {
                     Log.e(TAG, "Retry persisting previously rotated AppAuth state failed", persistEx)
                     transientRefreshError = persistEx
                     return@synchronized
                 }
             } else {
-                baseState = authStateManager.current
+                val snapshot = authStateManager.currentAppAuthSnapshot()
+                if (snapshot.sessionId != startAppAuthSessionId) {
+                    Log.d(TAG, "Skipping stale AppAuth request due to concurrent session replacement")
+                    return@synchronized
+                }
+                activeSnapshot = snapshot
             }
 
+            val baseState = activeSnapshot.state
             if (!baseState.isAuthorized) {
                 return@synchronized
             }
 
-            // Strictly bind the AppAuth bearer token to the resolved request destination URL;
-            // treat a null or mismatched bound backend as a mismatch and fail closed.
-            if (!RestoredSession.matchesRequestUrl(authStateManager.currentAuthStateBackendUrl, originalRequest.url)) {
+            // Strictly bind the AppAuth bearer token to the resolved request destination URL using
+            // the exact atomic snapshot that supplied the token; treat null/mismatch as fail-closed.
+            if (!RestoredSession.matchesRequestUrl(activeSnapshot.boundBackendUrl, originalRequest.url)) {
                 Log.w(TAG, "Refusing to attach AppAuth bearer token: request target URL does not match session backend")
                 backendMismatch = true
                 return@synchronized
@@ -153,8 +162,12 @@ class AuthInterceptor @Inject constructor(
                             }
                         } else if (accessToken != null) {
                             try {
-                                if (authStateManager.replaceIfAppAuthSessionMatches(startAppAuthSessionId, workingCopy)) {
-                                    if (!RestoredSession.matchesRequestUrl(authStateManager.currentAuthStateBackendUrl, originalRequest.url)) {
+                                val refreshedSnapshot = authStateManager.replaceIfAppAuthSessionMatchesSnapshot(
+                                    startAppAuthSessionId,
+                                    workingCopy
+                                )
+                                if (refreshedSnapshot != null) {
+                                    if (!RestoredSession.matchesRequestUrl(refreshedSnapshot.boundBackendUrl, originalRequest.url)) {
                                         Log.w(TAG, "Refusing to attach refreshed AppAuth bearer token: request target URL does not match session backend")
                                         backendMismatch = true
                                     } else {

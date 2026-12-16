@@ -682,6 +682,10 @@ class AuthStateManager private constructor(private val context: Context) {
 
     @AnyThread
     fun getPendingRestoreCredentialClearStatus(): PendingRestoreClearStatus = synchronized(stateLock) {
+        if (pendingKeysetResetFile().exists() && !completePendingKeysetResetCleanupLocked()) {
+            Log.w(TAG, "Pending keyset reset cleanup failed; deferring silent sign-in without clearing provider key")
+            return PendingRestoreClearStatus.READ_FAILED
+        }
         if (pendingAuthClearFile().exists()) {
             return PendingRestoreClearStatus.CONFIRMED_PENDING
         }
@@ -1009,7 +1013,10 @@ class AuthStateManager private constructor(private val context: Context) {
                 return null
             }
             Log.w(TAG, "Unrecoverable Tink keyset in AuthStateManager; resetting stale keyset", secondError)
-            resetCorruptedKeysetAndData()
+            if (!resetCorruptedKeysetAndData()) {
+                Log.e(TAG, "Aborting Tink keyset reset because reset marker could not be persisted; reporting secure storage unavailable")
+                return null
+            }
             return try {
                 buildAead()
             } catch (postResetError: Exception) {
@@ -1028,11 +1035,14 @@ class AuthStateManager private constructor(private val context: Context) {
             .keysetHandle
             .getPrimitive(RegistryConfiguration.get(), Aead::class.java)
 
-    private fun resetCorruptedKeysetAndData() {
+    private fun resetCorruptedKeysetAndData(): Boolean {
         // Persist a retryable keyset-reset marker BEFORE deleting the old keyset so that if the
         // DataStore edit below fails, a subsequent process/login can resume promoting metadata and
         // removing obsolete ciphertext instead of permanently rejecting replacement logins.
-        writeFileAtomically(pendingKeysetResetFile(), "1".toByteArray(Charsets.UTF_8))
+        if (!writeFileAtomically(pendingKeysetResetFile(), "1".toByteArray(Charsets.UTF_8))) {
+            Log.e(TAG, "Failed to persist keyset reset marker; preserving existing key material for retry")
+            return false
+        }
         try {
             if (!context.deleteSharedPreferences(PREF_FILE_NAME)) {
                 Log.d(TAG, "AuthStateManager SharedPreferences $PREF_FILE_NAME did not exist during reset")
@@ -1049,6 +1059,7 @@ class AuthStateManager private constructor(private val context: Context) {
             Log.w(TAG, "Failed to delete stale AndroidKeyStore alias", e)
         }
         completePendingKeysetResetCleanupLocked()
+        return true
     }
 
     private fun completePendingKeysetResetCleanupLocked(): Boolean {
@@ -1184,6 +1195,41 @@ class AuthStateManager private constructor(private val context: Context) {
             }
         }
 
+    internal data class AppAuthSnapshot(
+        val sessionId: Long,
+        val state: AuthState,
+        val boundBackendUrl: String?
+    )
+
+    /**
+     * Atomically reads the installed AppAuth [AuthState], its [appAuthSessionId], and its bound
+     * backend URL under [stateLock] so callers validate destination binding against the exact
+     * session that supplied the bearer token.
+     */
+    @AnyThread
+    internal fun currentAppAuthSnapshot(): AppAuthSnapshot = synchronized(stateLock) {
+        val state = current
+        val boundBackendUrl = if (state.isAuthorized) currentAuthStateBackendUrl else null
+        AppAuthSnapshot(
+            sessionId = appAuthSessionId.get(),
+            state = state,
+            boundBackendUrl = boundBackendUrl
+        )
+    }
+
+    /**
+     * Returns true ONLY if an authorized AppAuth session is installed AND has a trusted backend
+     * binding matching [backendUrl]. Never infers a legacy session's binding from Settings.
+     */
+    @AnyThread
+    fun isAppAuthBoundToBackend(backendUrl: String?): Boolean = synchronized(stateLock) {
+        val normalizedTarget = backendUrl?.let { RestoredSession.normalizeBackendUrl(it) }.orEmpty()
+        if (normalizedTarget.isEmpty()) return false
+        val snapshot = currentAppAuthSnapshot()
+        val normalizedBound = snapshot.boundBackendUrl?.let { RestoredSession.normalizeBackendUrl(it) }.orEmpty()
+        snapshot.state.isAuthorized && normalizedBound.isNotEmpty() && normalizedBound == normalizedTarget
+    }
+
     @get:AnyThread
     val isAuthenticated: Boolean
         get() = current.isAuthorized || currentRestoredSession != null
@@ -1274,27 +1320,38 @@ class AuthStateManager private constructor(private val context: Context) {
      * Atomically updates an active AppAuth [AuthState] (for example after a token refresh) only if
      * the same installed AppAuth session identified by [expectedAppAuthSessionId] is still active
      * (surviving backend URL changes that did not log out or replace the AppAuth session).
-     * Preserves the session's original backend binding.
+     * Returns the committed [AppAuthSnapshot] (containing the preserved backend binding) or `null`
+     * if the session was replaced or logged out.
      */
     @AnyThread
-    fun replaceIfAppAuthSessionMatches(expectedAppAuthSessionId: Long, state: AuthState): Boolean =
-        synchronized(stateLock) {
-            if (appAuthSessionId.get() != expectedAppAuthSessionId) {
-                Log.d(TAG, "Discarding stale AppAuth state update due to AppAuth session replacement or logout")
-                return false
-            }
-            if (!ensurePendingLocalClearFinishedLocked()) {
-                throw IllegalStateException("Cannot persist AuthState while pending local auth clear is incomplete")
-            }
-            val boundBackendUrl = if (state.isAuthorized) currentAuthStateBackendUrl else null
-            if (!writeState(state, backendUrl = boundBackendUrl, clearRestoredSession = false)) {
-                throw IllegalStateException("Failed to persist AuthState securely")
-            }
-            currentAuthState.set(state)
-            authStateBackendUrlCached = boundBackendUrl
-            authStateBackendUrlLoaded = true
-            true
+    internal fun replaceIfAppAuthSessionMatchesSnapshot(
+        expectedAppAuthSessionId: Long,
+        state: AuthState
+    ): AppAuthSnapshot? = synchronized(stateLock) {
+        if (appAuthSessionId.get() != expectedAppAuthSessionId) {
+            Log.d(TAG, "Discarding stale AppAuth state update due to AppAuth session replacement or logout")
+            return null
         }
+        if (!ensurePendingLocalClearFinishedLocked()) {
+            throw IllegalStateException("Cannot persist AuthState while pending local auth clear is incomplete")
+        }
+        val boundBackendUrl = if (state.isAuthorized) currentAuthStateBackendUrl else null
+        if (!writeState(state, backendUrl = boundBackendUrl, clearRestoredSession = false)) {
+            throw IllegalStateException("Failed to persist AuthState securely")
+        }
+        currentAuthState.set(state)
+        authStateBackendUrlCached = boundBackendUrl
+        authStateBackendUrlLoaded = true
+        AppAuthSnapshot(
+            sessionId = expectedAppAuthSessionId,
+            state = state,
+            boundBackendUrl = boundBackendUrl
+        )
+    }
+
+    @AnyThread
+    fun replaceIfAppAuthSessionMatches(expectedAppAuthSessionId: Long, state: AuthState): Boolean =
+        replaceIfAppAuthSessionMatchesSnapshot(expectedAppAuthSessionId, state) != null
 
     @AnyThread
     fun update(state: AuthState): AuthState {
