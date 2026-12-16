@@ -77,6 +77,7 @@ class AuthInterceptor @Inject constructor(
         var request = originalRequest
         var newRequest: okhttp3.Request? = null
         var transientRefreshError: Throwable? = null
+        var backendMismatch = false
 
         synchronized(authStateManager.appAuthRefreshLock) {
             if (authStateManager.currentAppAuthSessionId != startAppAuthSessionId) {
@@ -118,9 +119,18 @@ class AuthInterceptor @Inject constructor(
             if (!baseState.isAuthorized) {
                 return@synchronized
             }
+
+            // Strictly bind the AppAuth bearer token to the resolved request destination URL;
+            // treat a null or mismatched bound backend as a mismatch and fail closed.
+            if (!RestoredSession.matchesRequestUrl(authStateManager.currentAuthStateBackendUrl, originalRequest.url)) {
+                Log.w(TAG, "Refusing to attach AppAuth bearer token: request target URL does not match session backend")
+                backendMismatch = true
+                return@synchronized
+            }
+
             val existingAccessToken = baseState.accessToken
             if (!baseState.needsTokenRefresh && !existingAccessToken.isNullOrBlank()) {
-                newRequest = chain.request().newBuilder()
+                newRequest = originalRequest.newBuilder()
                     .header("Authorization", "Bearer $existingAccessToken")
                     .build()
                 return@synchronized
@@ -144,10 +154,15 @@ class AuthInterceptor @Inject constructor(
                         } else if (accessToken != null) {
                             try {
                                 if (authStateManager.replaceIfAppAuthSessionMatches(startAppAuthSessionId, workingCopy)) {
-                                    Log.d(TAG, "Fresh token obtained: ${accessToken.take(10)}...")
-                                    newRequest = chain.request().newBuilder()
-                                        .header("Authorization", "Bearer $accessToken")
-                                        .build()
+                                    if (!RestoredSession.matchesRequestUrl(authStateManager.currentAuthStateBackendUrl, originalRequest.url)) {
+                                        Log.w(TAG, "Refusing to attach refreshed AppAuth bearer token: request target URL does not match session backend")
+                                        backendMismatch = true
+                                    } else {
+                                        Log.d(TAG, "Fresh token obtained: ${accessToken.take(10)}...")
+                                        newRequest = originalRequest.newBuilder()
+                                            .header("Authorization", "Bearer $accessToken")
+                                            .build()
+                                    }
                                 } else {
                                     Log.d(TAG, "Discarding stale AppAuth token refresh due to AppAuth session change")
                                 }
@@ -169,6 +184,10 @@ class AuthInterceptor @Inject constructor(
             } finally {
                 authService.dispose()
             }
+        }
+
+        if (backendMismatch) {
+            throw IOException("AppAuth session backend does not match request target URL")
         }
 
         transientRefreshError?.let { error ->

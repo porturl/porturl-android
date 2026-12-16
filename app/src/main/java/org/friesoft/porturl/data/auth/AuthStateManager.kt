@@ -69,27 +69,35 @@ data class RestoredSession(
      * prefix (on segment boundaries) bound to this restored session so a bearer token can never
      * be attached to a request rewritten for another backend.
      */
-    fun matchesRequestUrl(requestUrl: HttpUrl): Boolean {
-        val normalizedSessionUrl = normalizeBackendUrl(backendUrl)
-        if (normalizedSessionUrl.isEmpty()) {
-            return false
-        }
-        val expectedBase = normalizedSessionUrl.toHttpUrlOrNull() ?: return false
-        if (!requestUrl.scheme.equals(expectedBase.scheme, ignoreCase = true)
-            || !requestUrl.host.equals(expectedBase.host, ignoreCase = true)
-            || requestUrl.port != expectedBase.port
-        ) {
-            return false
-        }
-        val baseSegments = expectedBase.encodedPathSegments.filter { it.isNotEmpty() }
-        val requestSegments = requestUrl.encodedPathSegments.filter { it.isNotEmpty() }
-        if (requestSegments.size < baseSegments.size) {
-            return false
-        }
-        return baseSegments.indices.all { idx -> requestSegments[idx] == baseSegments[idx] }
-    }
+    fun matchesRequestUrl(requestUrl: HttpUrl): Boolean =
+        matchesRequestUrl(backendUrl, requestUrl)
 
     companion object {
+        /**
+         * Strictly verifies that [requestUrl] targets the exact scheme, host, port, and base path
+         * prefix (on segment boundaries) of [boundBackendUrl]. Treats a null or blank
+         * [boundBackendUrl] as a mismatch (fail closed).
+         */
+        fun matchesRequestUrl(boundBackendUrl: String?, requestUrl: HttpUrl): Boolean {
+            val normalizedBoundUrl = boundBackendUrl?.let { normalizeBackendUrl(it) }.orEmpty()
+            if (normalizedBoundUrl.isEmpty()) {
+                return false
+            }
+            val expectedBase = normalizedBoundUrl.toHttpUrlOrNull() ?: return false
+            if (!requestUrl.scheme.equals(expectedBase.scheme, ignoreCase = true)
+                || !requestUrl.host.equals(expectedBase.host, ignoreCase = true)
+                || requestUrl.port != expectedBase.port
+            ) {
+                return false
+            }
+            val baseSegments = expectedBase.encodedPathSegments.filter { it.isNotEmpty() }
+            val requestSegments = requestUrl.encodedPathSegments.filter { it.isNotEmpty() }
+            if (requestSegments.size < baseSegments.size) {
+                return false
+            }
+            return baseSegments.indices.all { idx -> requestSegments[idx] == baseSegments[idx] }
+        }
+
         /**
          * Normalizes scheme and host (case-insensitive) and strips trailing slashes while
          * preserving path case (e.g., `/TeamA` vs `/teama`) to match [DynamicBaseUrlInterceptor].
@@ -232,6 +240,11 @@ class AuthStateManager private constructor(private val context: Context) {
 
     init {
         aead = initializeAead()
+        synchronized(stateLock) {
+            if (pendingKeysetResetFile().exists()) {
+                completePendingKeysetResetCleanupLocked()
+            }
+        }
     }
 
     @get:AnyThread
@@ -285,13 +298,15 @@ class AuthStateManager private constructor(private val context: Context) {
 
     private fun deleteFileQuietly(file: File) {
         try {
-            if (file.exists()) {
-                file.delete()
+            if (file.exists() && !file.delete()) {
+                Log.d(TAG, "Best-effort delete did not remove ${file.name}")
             }
         } catch (_: Exception) {
             // Best-effort cleanup
         }
     }
+
+    private fun pendingKeysetResetFile(): File = File(context.noBackupFilesDir, PENDING_KEYSET_RESET_FILE_NAME)
 
     private fun pendingAuthClearFile(): File = File(context.noBackupFilesDir, PENDING_AUTH_CLEAR_FILE_NAME)
 
@@ -583,6 +598,9 @@ class AuthStateManager private constructor(private val context: Context) {
      */
     @AnyThread
     fun retryPendingLocalAuthClearIfNeeded(): Boolean = synchronized(stateLock) {
+        if (pendingKeysetResetFile().exists() && !completePendingKeysetResetCleanupLocked()) {
+            return false
+        }
         if (!pendingAuthClearFile().exists()) {
             return true
         }
@@ -1011,6 +1029,10 @@ class AuthStateManager private constructor(private val context: Context) {
             .getPrimitive(RegistryConfiguration.get(), Aead::class.java)
 
     private fun resetCorruptedKeysetAndData() {
+        // Persist a retryable keyset-reset marker BEFORE deleting the old keyset so that if the
+        // DataStore edit below fails, a subsequent process/login can resume promoting metadata and
+        // removing obsolete ciphertext instead of permanently rejecting replacement logins.
+        writeFileAtomically(pendingKeysetResetFile(), "1".toByteArray(Charsets.UTF_8))
         try {
             if (!context.deleteSharedPreferences(PREF_FILE_NAME)) {
                 Log.d(TAG, "AuthStateManager SharedPreferences $PREF_FILE_NAME did not exist during reset")
@@ -1026,9 +1048,13 @@ class AuthStateManager private constructor(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "Failed to delete stale AndroidKeyStore alias", e)
         }
+        completePendingKeysetResetCleanupLocked()
+    }
+
+    private fun completePendingKeysetResetCleanupLocked(): Boolean {
         val fallbackRecoveryMeta = readFallbackSecretRecoveryMetadataLocked()
         deleteFileQuietly(pendingSecretRevocationsFallbackFile())
-        try {
+        return try {
             runBlocking {
                 context.dataStore.edit { prefs ->
                     val hadEncryptedRevocations = prefs.contains(KEY_PENDING_BACKEND_REVOCATIONS_ENCRYPTED)
@@ -1069,13 +1095,20 @@ class AuthStateManager private constructor(private val context: Context) {
                 }
             }
             deleteFileQuietly(pendingSecretRecoveryMetadataFallbackFile())
+            deletePendingRestoredInvalidationMarker()
             appAuthSessionId.incrementAndGet()
             pendingUnsavedRefreshedAppAuth.set(null)
             pendingRevocationsCached = null
+            currentAuthState.set(AuthState())
             authStateBackendUrlCached = null
             authStateBackendUrlLoaded = true
+            currentRestoredSessionRef.set(null)
+            restoredSessionLoaded = true
+            val markerFile = pendingKeysetResetFile()
+            !markerFile.exists() || markerFile.delete()
         } catch (e: Exception) {
-            Log.w(TAG, "Failed to clear stale encrypted auth DataStore", e)
+            Log.w(TAG, "Failed to clear stale encrypted auth DataStore during keyset reset; will retry", e)
+            false
         }
     }
 
@@ -1091,6 +1124,9 @@ class AuthStateManager private constructor(private val context: Context) {
             }
             synchronized(stateLock) {
                 if (!authStateBackendUrlLoaded) {
+                    if (pendingKeysetResetFile().exists() && !completePendingKeysetResetCleanupLocked()) {
+                        return null
+                    }
                     if (pendingAuthClearFile().exists() && !retryPendingLocalAuthClearIfNeeded()) {
                         return null
                     }
@@ -1153,11 +1189,13 @@ class AuthStateManager private constructor(private val context: Context) {
         get() = current.isAuthorized || currentRestoredSession != null
 
     /**
-     * Ensures any prior incomplete local sign-out has fully finished (both DataStore deletion and
-     * marker removal) before accepting a replacement session, so an old logout marker can never
-     * later delete a newly persisted sign-in.
+     * Ensures any prior incomplete keyset reset or local sign-out has fully finished (both
+     * DataStore cleanup/deletion and marker removal) before accepting a replacement session.
      */
     private fun ensurePendingLocalClearFinishedLocked(): Boolean {
+        if (pendingKeysetResetFile().exists() && !completePendingKeysetResetCleanupLocked()) {
+            return false
+        }
         if (!pendingAuthClearFile().exists()) {
             return true
         }
@@ -1506,13 +1544,12 @@ class AuthStateManager private constructor(private val context: Context) {
         } else {
             var allFallbackSaved = true
             for (rev in revocationsToAdd) {
-                if (!persistToFallbackFileLocked(rev)) {
+                if (persistToFallbackFileLocked(rev)) {
+                    pendingRevocationsCached = null
+                } else {
                     unpersistedRevocations.add(rev)
                     allFallbackSaved = false
                 }
-            }
-            if (allFallbackSaved) {
-                pendingRevocationsCached = null
             }
             signalRevocationEnqueued()
             allFallbackSaved
@@ -1779,6 +1816,12 @@ class AuthStateManager private constructor(private val context: Context) {
 
     @AnyThread
     private fun readState(): AuthState {
+        if (pendingKeysetResetFile().exists()) {
+            synchronized(stateLock) {
+                completePendingKeysetResetCleanupLocked()
+            }
+            return AuthState()
+        }
         if (pendingAuthClearFile().exists()) {
             retryPendingLocalAuthClearIfNeeded()
             return AuthState()
@@ -1878,6 +1921,10 @@ class AuthStateManager private constructor(private val context: Context) {
 
     @AnyThread
     private fun readRestoredSessionInternal(): RestoredSessionLoadResult {
+        if (pendingKeysetResetFile().exists()) {
+            val cleaned = completePendingKeysetResetCleanupLocked()
+            return if (cleaned) RestoredSessionLoadResult.Absent else RestoredSessionLoadResult.Failed
+        }
         if (pendingAuthClearFile().exists()) {
             val cleared = retryPendingLocalAuthClearIfNeeded()
             return if (cleared) RestoredSessionLoadResult.Absent else RestoredSessionLoadResult.Failed
@@ -1903,8 +1950,8 @@ class AuthStateManager private constructor(private val context: Context) {
                 if (invalidationMarker != null
                     && fingerprintToken(session.refreshToken) == invalidationMarker.tokenFingerprint
                 ) {
-                    reconcilePendingRestoredInvalidationLocked()
-                    RestoredSessionLoadResult.Absent
+                    val reconciled = reconcilePendingRestoredInvalidationLocked()
+                    if (reconciled) RestoredSessionLoadResult.Absent else RestoredSessionLoadResult.Failed
                 } else {
                     if (invalidationMarker != null) {
                         deletePendingRestoredInvalidationMarker()
@@ -1961,6 +2008,7 @@ class AuthStateManager private constructor(private val context: Context) {
         private const val PREF_FILE_NAME = "tink_key"
         private const val MASTER_KEY_ALIAS = "tink_master_key"
         private const val MASTER_KEY_URI = "android-keystore://$MASTER_KEY_ALIAS"
+        private const val PENDING_KEYSET_RESET_FILE_NAME = "pending_keyset_reset.flag"
         private const val PENDING_AUTH_CLEAR_FILE_NAME = "pending_auth_clear.flag"
         private const val PENDING_RESTORED_INVALIDATION_FILE_NAME = "pending_restored_invalidation.json"
         private const val PENDING_SECRET_REVOCATIONS_FALLBACK_FILE_NAME = "pending_revocations_fallback.enc"

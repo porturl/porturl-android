@@ -136,16 +136,25 @@ class SettingsRepository @Inject constructor(
     private val cachedBackendUrl = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
     /**
-     * Saves the provided backend URL to the DataStore.
+     * Saves the provided backend URL to the DataStore and updates the synchronous routing cache
+     * only after persistence succeeds.
+     *
+     * When [onPersistedBeforeRouting] is provided, it runs after DataStore commit succeeds and
+     * before [cachedBackendUrl] switches to the new URL so callers can finish session invalidation
+     * before requests route to the new backend.
      *
      * @param backendUrl The new backend URL to save.
      */
-    suspend fun saveBackendUrl(backendUrl: String) {
+    suspend fun saveBackendUrl(
+        backendUrl: String,
+        onPersistedBeforeRouting: (() -> Unit)? = null
+    ) {
         val normalized = backendUrl.trim()
-        cachedBackendUrl.set(normalized)
         context.dataStore.edit { settings ->
             settings[BACKEND_URL_KEY] = normalized
         }
+        onPersistedBeforeRouting?.invoke()
+        cachedBackendUrl.set(normalized)
     }
 
     suspend fun saveThemeMode(themeMode: ThemeMode) {

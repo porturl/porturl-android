@@ -281,7 +281,10 @@ class RestoredSessionTest {
         assertFalse(session.matchesRequestUrl("http://portal.example.com/TeamA/api/applications".toHttpUrl()))
         assertFalse(session.matchesRequestUrl("https://portal.example.com:8443/TeamA/api/applications".toHttpUrl()))
         assertFalse(session.matchesRequestUrl("https://other.example.com/TeamA/api/applications".toHttpUrl()))
-        // Unbound session must fail closed for request URL attachment
+        // Unbound session or null/blank bound backend URL must fail closed for request URL attachment
         assertFalse(session.copy(backendUrl = "").matchesRequestUrl("https://portal.example.com/TeamA/api/applications".toHttpUrl()))
+        assertFalse(RestoredSession.matchesRequestUrl(null, "https://portal.example.com/TeamA/api/applications".toHttpUrl()))
+        assertFalse(RestoredSession.matchesRequestUrl("   ", "https://portal.example.com/TeamA/api/applications".toHttpUrl()))
+        assertTrue(RestoredSession.matchesRequestUrl("https://portal.example.com/TeamA", "https://portal.example.com/TeamA/api/applications".toHttpUrl()))
     }
 }

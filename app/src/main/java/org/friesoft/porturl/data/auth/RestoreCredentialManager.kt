@@ -28,6 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -49,6 +50,7 @@ import retrofit2.http.POST
 import retrofit2.http.Url
 import java.io.File
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Named
@@ -96,8 +98,11 @@ class RestoreCredentialManager @Inject constructor(
     }
     private val revocationDrainScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val operationMutex = Mutex()
-    private val revocationFlushMutex = Mutex()
+    private val perBackendRevocationMutexes = ConcurrentHashMap<String, Mutex>()
     private val logoutInProgressCount = AtomicInteger(0)
+
+    private fun revocationMutexForBackend(backendUrl: String): Mutex =
+        perBackendRevocationMutexes.computeIfAbsent(RestoredSession.normalizeBackendUrl(backendUrl)) { Mutex() }
 
     init {
         revocationDrainScope.launch {
@@ -446,8 +451,8 @@ class RestoreCredentialManager @Inject constructor(
                 }
                 val normalizedBackendUrl = readCurrentNormalizedBackendUrlOrNull() ?: return@withLock false
                 if (authStateManager.hasPendingRevocationForBackend(normalizedBackendUrl)) {
-                    Log.i(TAG, "Pending revocation exists for backend $normalizedBackendUrl; flushing before silent sign-in")
-                    flushPendingBackendRevocations()
+                    Log.i(TAG, "Pending revocation exists for backend $normalizedBackendUrl; flushing target backend before silent sign-in")
+                    flushPendingBackendRevocationsForBackend(normalizedBackendUrl)
                     if (isLogoutInProgress
                         || authStateManager.currentSessionGeneration != startGeneration
                         || authStateManager.hasPendingRevocationForBackend(normalizedBackendUrl)
@@ -462,8 +467,43 @@ class RestoreCredentialManager @Inject constructor(
     }
 
     /**
-     * Retries durably queued issuer-side revocations on a dedicated mutex so unreachable backends
-     * never block foreground startup restoration or local Credential Manager cleanup.
+     * Flushes ONLY pending issuer-side revocations bound to [targetBackendUrl] using that
+     * backend's dedicated mutex, so startup restoration for one backend never waits behind
+     * stalled or unrelated revocations targeting another backend.
+     */
+    private suspend fun flushPendingBackendRevocationsForBackend(targetBackendUrl: String) = withContext(ioDispatcher) {
+        val normalizedTarget = RestoredSession.normalizeBackendUrl(targetBackendUrl)
+        if (normalizedTarget.isEmpty()) return@withContext
+        revocationMutexForBackend(normalizedTarget).withLock {
+            val attemptedInCycle = HashSet<PendingBackendRevocation>()
+            while (true) {
+                val seqBefore = authStateManager.revocationEnqueueSequence.get()
+                val pendingForTarget = authStateManager.getPendingBackendRevocations()
+                    .filter { RestoredSession.normalizeBackendUrl(it.backendUrl) == normalizedTarget }
+                    .filterNot { it in attemptedInCycle }
+                if (pendingForTarget.isEmpty()) {
+                    if (authStateManager.revocationEnqueueSequence.get() == seqBefore) {
+                        return@withLock
+                    }
+                    continue
+                }
+                for (entry in pendingForTarget) {
+                    attemptedInCycle.add(entry)
+                    val outcome = dispatchSinglePendingRevocation(entry)
+                    if (outcome == RevokeOutcome.CONFIRMED) {
+                        authStateManager.removePendingBackendRevocation(entry)
+                    }
+                }
+                if (authStateManager.revocationEnqueueSequence.get() == seqBefore) {
+                    return@withLock
+                }
+            }
+        }
+    }
+
+    /**
+     * Retries durably queued issuer-side revocations using per-backend mutexes so an unreachable
+     * backend never stalls foreground restoration or revocation draining for another backend.
      *
      * Loops when new revocation entries arrive mid-drain without immediately retrying entries that
      * already returned [RevokeOutcome.RETRY_LATER] during the same drain cycle.
@@ -474,50 +514,57 @@ class RestoreCredentialManager @Inject constructor(
      * on the unauthenticated no-redirect pinned client (bypassing [AuthInterceptor]).
      */
     suspend fun flushPendingBackendRevocations() = withContext(ioDispatcher) {
-        revocationFlushMutex.withLock {
-            val attemptedInCycle = HashSet<PendingBackendRevocation>()
-            while (true) {
-                val seqBefore = authStateManager.revocationEnqueueSequence.get()
-                val pending = authStateManager.getPendingBackendRevocations()
-                    .filterNot { it in attemptedInCycle }
-                if (pending.isEmpty()) {
-                    if (authStateManager.revocationEnqueueSequence.get() == seqBefore) {
+        val attemptedInCycle = HashSet<PendingBackendRevocation>()
+        while (true) {
+            val seqBefore = authStateManager.revocationEnqueueSequence.get()
+            val pending = authStateManager.getPendingBackendRevocations()
+                .filterNot { it in attemptedInCycle }
+            if (pending.isEmpty()) {
+                if (authStateManager.revocationEnqueueSequence.get() == seqBefore) {
+                    return@withContext
+                }
+                continue
+            }
+            for (entry in pending) {
+                attemptedInCycle.add(entry)
+                revocationMutexForBackend(entry.backendUrl).withLock {
+                    if (!authStateManager.getPendingBackendRevocations().contains(entry)) {
                         return@withLock
                     }
-                    continue
-                }
-                for (entry in pending) {
-                    attemptedInCycle.add(entry)
-                    val outcome = try {
-                        if (entry.requiresAuth) {
-                            dispatchBoundAuthenticatedRevocation(
-                                credentialId = entry.credentialId,
-                                expectedBackendUrl = entry.backendUrl,
-                                expectedAccountSubject = entry.accountSubject,
-                                allowDuringLogout = false
-                            )
-                        } else {
-                            revokeOnBackend(
-                                credentialId = entry.credentialId,
-                                refreshToken = entry.refreshToken,
-                                bearerToken = null,
-                                issuingBackendUrl = entry.backendUrl.ifBlank { null }
-                            )
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Unexpected error flushing pending backend revocation; will retry later", e)
-                        RevokeOutcome.RETRY_LATER
-                    }
+                    val outcome = dispatchSinglePendingRevocation(entry)
                     if (outcome == RevokeOutcome.CONFIRMED) {
                         authStateManager.removePendingBackendRevocation(entry)
                     }
                 }
-                if (authStateManager.revocationEnqueueSequence.get() == seqBefore) {
-                    return@withLock
-                }
             }
+            if (authStateManager.revocationEnqueueSequence.get() == seqBefore) {
+                return@withContext
+            }
+        }
+    }
+
+    private suspend fun dispatchSinglePendingRevocation(entry: PendingBackendRevocation): RevokeOutcome {
+        return try {
+            if (entry.requiresAuth) {
+                dispatchBoundAuthenticatedRevocation(
+                    credentialId = entry.credentialId,
+                    expectedBackendUrl = entry.backendUrl,
+                    expectedAccountSubject = entry.accountSubject,
+                    allowDuringLogout = false
+                )
+            } else {
+                revokeOnBackend(
+                    credentialId = entry.credentialId,
+                    refreshToken = entry.refreshToken,
+                    bearerToken = null,
+                    issuingBackendUrl = entry.backendUrl.ifBlank { null }
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Unexpected error flushing pending backend revocation; will retry later", e)
+            RevokeOutcome.RETRY_LATER
         }
     }
 
@@ -786,9 +833,15 @@ class RestoreCredentialManager @Inject constructor(
         }
 
         if (unadoptedHandoff != null) {
-            if (unadoptedHandoff.durablyRecorded) {
-                // Durable queue entry (DataStore or Tink-encrypted fallback file) is already recorded;
-                // immediate network revocation remains cancellable.
+            var durablyRecorded = unadoptedHandoff.durablyRecorded
+            if (!durablyRecorded) {
+                durablyRecorded = withContext(kotlinx.coroutines.NonCancellable) {
+                    authStateManager.enqueuePendingBackendRevocation(unadoptedHandoff.pending)
+                }
+            }
+            if (durablyRecorded) {
+                // Durable queue entry (DataStore or Tink-encrypted fallback file) is recorded;
+                // immediate network revocation stays cancellable so caller deadlines remain effective.
                 val immediateOutcome = revokeOnBackend(
                     credentialId = unadoptedHandoff.pending.credentialId,
                     refreshToken = unadoptedHandoff.pending.refreshToken,
@@ -801,25 +854,23 @@ class RestoreCredentialManager @Inject constructor(
                 return false
             }
 
-            // Incomplete handoff: durable token enqueue failed, so the refresh token exists only in
-            // memory. Require either a confirmed backend revocation or a durable recovery record
-            // containing the refresh token under NonCancellable before treating cleanup as settled.
+            // Incomplete handoff: durable token enqueue failed twice, so the refresh token exists
+            // only in memory. Bound the non-cancellable immediate revoke with its own short deadline
+            // so operationMutex can never be held indefinitely.
             return withContext(kotlinx.coroutines.NonCancellable) {
-                var durablyRecorded = authStateManager.enqueuePendingBackendRevocation(unadoptedHandoff.pending)
-                val immediateOutcome = revokeOnBackend(
-                    credentialId = unadoptedHandoff.pending.credentialId,
-                    refreshToken = unadoptedHandoff.pending.refreshToken,
-                    bearerToken = null,
-                    issuingBackendUrl = unadoptedHandoff.pending.backendUrl
-                )
+                val immediateOutcome = withTimeoutOrNull(INCOMPLETE_HANDOFF_REVOKE_TIMEOUT_MS) {
+                    revokeOnBackend(
+                        credentialId = unadoptedHandoff.pending.credentialId,
+                        refreshToken = unadoptedHandoff.pending.refreshToken,
+                        bearerToken = null,
+                        issuingBackendUrl = unadoptedHandoff.pending.backendUrl
+                    )
+                } ?: RevokeOutcome.RETRY_LATER
                 if (immediateOutcome == RevokeOutcome.CONFIRMED) {
                     authStateManager.removePendingBackendRevocation(unadoptedHandoff.pending)
                     return@withContext false
                 }
-                if (!durablyRecorded) {
-                    durablyRecorded = authStateManager.enqueuePendingBackendRevocation(unadoptedHandoff.pending)
-                }
-                if (!durablyRecorded) {
+                if (!authStateManager.enqueuePendingBackendRevocation(unadoptedHandoff.pending)) {
                     val metadataSaved = authStateManager.enqueueRecoveryMetadataFallback(unadoptedHandoff.pending)
                     authStateManager.markPendingRestoreCredentialClear()
                     Log.e(
@@ -1030,6 +1081,7 @@ class RestoreCredentialManager @Inject constructor(
         private const val TAG = "RestoreCredentialMgr"
         internal const val MARKER_FILE_NAME = "restore_credential_sync.json"
         internal const val REVOKE_ENDPOINT_PATH = "api/auth/restore-credential/revoke"
+        private const val INCOMPLETE_HANDOFF_REVOKE_TIMEOUT_MS = 5_000L
 
         internal fun classifyRevokeResponse(statusCode: Int, useAuthenticatedApi: Boolean): RevokeOutcome {
             if (statusCode in 200..299 || statusCode == 400 || statusCode == 404) {
