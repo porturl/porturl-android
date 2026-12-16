@@ -198,6 +198,7 @@ class RestoreCredentialManager @Inject constructor(
                 return@withLock false
             }
             val startGeneration = authStateManager.currentSessionGeneration
+            val startPendingClearToken = authStateManager.currentPendingRestoreClearToken
             val normalizedBackendUrl = readCurrentNormalizedBackendUrlOrNull() ?: return@withLock false
             if (authStateManager.currentAuthStateBackendUrl != normalizedBackendUrl) {
                 Log.i(TAG, "Skipping restore credential backfill: AppAuth session is not bound to current backend")
@@ -209,21 +210,33 @@ class RestoreCredentialManager @Inject constructor(
             if (!hasPendingClear && existingMarker != null && existingMarker.matches(normalizedBackendUrl, accountSubject)) {
                 return@withLock true
             }
-            createAndSyncRestoreCredential(normalizedBackendUrl, accountSubject, startGeneration)
+            createAndSyncRestoreCredential(
+                normalizedBackendUrl = normalizedBackendUrl,
+                accountSubject = accountSubject,
+                startGeneration = startGeneration,
+                startPendingClearToken = startPendingClearToken
+            )
         }
     }
 
     private suspend fun createAndSyncRestoreCredential(
         normalizedBackendUrl: String,
         accountSubject: String,
-        startGeneration: Long
+        startGeneration: Long,
+        startPendingClearToken: Long
     ): Boolean {
         return try {
             val requestJson = fetchRegistrationOptionsJson() ?: return false
             if (isRegistrationAborted(startGeneration, accountSubject, normalizedBackendUrl)) return false
             val registrationResponseJson = createDeviceRestoreCredential(requestJson) ?: return false
             if (isRegistrationAborted(startGeneration, accountSubject, normalizedBackendUrl)) return false
-            verifyAndRecordRegistration(registrationResponseJson, normalizedBackendUrl, accountSubject, startGeneration)
+            verifyAndRecordRegistration(
+                registrationResponseJson = registrationResponseJson,
+                normalizedBackendUrl = normalizedBackendUrl,
+                accountSubject = accountSubject,
+                startGeneration = startGeneration,
+                startPendingClearToken = startPendingClearToken
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: CreateCredentialProviderConfigurationException) {
@@ -306,7 +319,8 @@ class RestoreCredentialManager @Inject constructor(
         registrationResponseJson: String,
         normalizedBackendUrl: String,
         accountSubject: String,
-        startGeneration: Long
+        startGeneration: Long,
+        startPendingClearToken: Long
     ): Boolean = withContext(kotlinx.coroutines.NonCancellable) {
         // Run registration verification & outcome recording non-cancellably so logout cancelling
         // restoreBackfillJob cannot sever delivery of a committed credentialId before we record
@@ -366,8 +380,11 @@ class RestoreCredentialManager @Inject constructor(
             }
             return@withContext false
         }
-        // Creating and registering a fresh restore key replaces any prior provider key slot
-        authStateManager.clearPendingRestoreCredentialClear()
+        // Creating and registering a fresh restore key replaces any prior provider key slot,
+        // but only clear a pending-clear flag that predated this enrollment (never a newer logout).
+        if (!isLogoutInProgress) {
+            authStateManager.clearPendingRestoreCredentialClearIfTokenMatches(startPendingClearToken)
+        }
         Log.i(TAG, "Created and synced Restore Credential for backend $normalizedBackendUrl")
         true
     }
@@ -385,15 +402,16 @@ class RestoreCredentialManager @Inject constructor(
 
     private suspend fun recoverPendingClearLocked(): Boolean {
         val localCleared = authStateManager.retryPendingLocalAuthClearIfNeeded()
+        val clearToken = authStateManager.currentPendingRestoreClearToken
         val markerEnqueued = enqueueMarkerRevocationIfPresent(readLocalMarker())
         val cleared = performDualClear()
         val fullyRecovered = localCleared
             && cleared
             && markerEnqueued
             && !authStateManager.hasUnpersistedRevocations()
-        if (fullyRecovered) {
+        if (fullyRecovered && !isLogoutInProgress) {
             deleteLocalMarker()
-            authStateManager.clearPendingRestoreCredentialClear()
+            authStateManager.clearPendingRestoreCredentialClearIfTokenMatches(clearToken)
         }
         return fullyRecovered
     }
@@ -925,6 +943,7 @@ class RestoreCredentialManager @Inject constructor(
                 Log.d(TAG, "Skipping stale restore credential clear (session generation changed)")
                 return@withLock false
             }
+            val clearToken = authStateManager.currentPendingRestoreClearToken
             val marker = readLocalMarker()
             val restoredSession = authStateManager.currentRestoredSession
             val credentialId = credentialIdOverride ?: marker?.credentialId ?: restoredSession?.credentialId
@@ -996,7 +1015,7 @@ class RestoreCredentialManager @Inject constructor(
             val cleared = performDualClear()
             if (cleared && revocationAccountedFor && !authStateManager.hasUnpersistedRevocations()) {
                 deleteLocalMarker()
-                authStateManager.clearPendingRestoreCredentialClear()
+                authStateManager.clearPendingRestoreCredentialClearIfTokenMatches(clearToken)
             } else {
                 authStateManager.markPendingRestoreCredentialClear()
             }

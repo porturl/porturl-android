@@ -223,6 +223,7 @@ class AuthStateManager private constructor(private val context: Context) {
     private var restoredSessionLoaded = false
     @Volatile
     private var pendingRestoreClearCached: Boolean? = null
+    private val pendingRestoreClearToken = AtomicLong(0L)
     @Volatile
     private var pendingRevocationsCached: List<PendingBackendRevocation>? = null
     private val unpersistedRevocations = LinkedHashSet<PendingBackendRevocation>()
@@ -250,6 +251,10 @@ class AuthStateManager private constructor(private val context: Context) {
     @get:AnyThread
     val currentAppAuthSessionId: Long
         get() = appAuthSessionId.get()
+
+    @get:AnyThread
+    val currentPendingRestoreClearToken: Long
+        get() = pendingRestoreClearToken.get()
 
     @AnyThread
     internal fun retainPendingRefreshedAppAuth(expectedAppAuthSessionId: Long, state: AuthState) =
@@ -635,6 +640,7 @@ class AuthStateManager private constructor(private val context: Context) {
         if (!persisted) {
             return false
         }
+        pendingRestoreClearToken.incrementAndGet()
         pendingRestoreClearCached = true
         if (hasRevocation && updatedRevocations != null && revocationPayload != null) {
             pendingRevocationsCached = updatedRevocations
@@ -668,6 +674,7 @@ class AuthStateManager private constructor(private val context: Context) {
 
     @AnyThread
     fun markPendingRestoreCredentialClear() = synchronized(stateLock) {
+        pendingRestoreClearToken.incrementAndGet()
         pendingRestoreClearCached = true
         runCatching {
             runBlocking {
@@ -712,8 +719,18 @@ class AuthStateManager private constructor(private val context: Context) {
     fun hasPendingRestoreCredentialClear(): Boolean =
         getPendingRestoreCredentialClearStatus() != PendingRestoreClearStatus.NOT_PENDING
 
+    /**
+     * Clears the durable pending restore-credential clear flag ONLY if no newer clear intent has
+     * been recorded since [expectedToken] was captured. Prevents an in-flight enrollment or an
+     * earlier clear from acknowledging a newer logout's pending-clear flag.
+     */
     @AnyThread
-    fun clearPendingRestoreCredentialClear() = synchronized(stateLock) {
+    fun clearPendingRestoreCredentialClearIfTokenMatches(expectedToken: Long): Boolean = synchronized(stateLock) {
+        if (pendingRestoreClearToken.get() != expectedToken) {
+            Log.d(TAG, "Skipping pending restore credential clear acknowledgement: a newer clear request arrived")
+            return false
+        }
+        var cleared = false
         runCatching {
             runBlocking {
                 context.dataStore.edit { prefs ->
@@ -721,9 +738,11 @@ class AuthStateManager private constructor(private val context: Context) {
                 }
             }
             pendingRestoreClearCached = false
+            cleared = true
         }.onFailure { e ->
             Log.w(TAG, "Failed to clear pending restore credential clear flag in DataStore", e)
         }
+        cleared
     }
 
     @AnyThread
@@ -1097,6 +1116,7 @@ class AuthStateManager private constructor(private val context: Context) {
                         prefs.remove(KEY_PENDING_BACKEND_REVOCATIONS_ENCRYPTED)
                         prefs.remove(KEY_PENDING_RECOVERY_METADATA_JSON)
                         prefs[KEY_PENDING_RESTORE_CLEAR] = true
+                        pendingRestoreClearToken.incrementAndGet()
                         pendingRestoreClearCached = true
                     }
                     prefs.remove(KEY_STATE_ENCRYPTED)
@@ -1301,6 +1321,7 @@ class AuthStateManager private constructor(private val context: Context) {
             signalRevocationEnqueued()
         }
         if (markPendingRestoreClear) {
+            pendingRestoreClearToken.incrementAndGet()
             pendingRestoreClearCached = true
         }
         appAuthSessionId.incrementAndGet()
@@ -1588,6 +1609,7 @@ class AuthStateManager private constructor(private val context: Context) {
             deletePendingLocalAuthClearMarker()
         }
         if (markPendingRestoreClear || !localAuthClearedDurably) {
+            pendingRestoreClearToken.incrementAndGet()
             pendingRestoreClearCached = true
         }
         val revocationPersisted = if (!hasRevocation) {
@@ -1873,22 +1895,29 @@ class AuthStateManager private constructor(private val context: Context) {
 
     @AnyThread
     private fun readState(): AuthState {
-        if (pendingKeysetResetFile().exists()) {
-            synchronized(stateLock) {
-                completePendingKeysetResetCleanupLocked()
-            }
-            return AuthState()
-        }
-        if (pendingAuthClearFile().exists()) {
-            retryPendingLocalAuthClearIfNeeded()
-            return AuthState()
-        }
-        val primitive = aead ?: return AuthState()
         return try {
-            val prefs = runBlocking { context.dataStore.data.first() }
-            val encryptedBase64 = prefs[KEY_STATE_ENCRYPTED]
-            authStateBackendUrlCached = prefs[KEY_STATE_BACKEND_URL]?.takeIf { it.isNotBlank() }
-            authStateBackendUrlLoaded = true
+            val encryptedBase64 = synchronized(stateLock) {
+                if (pendingKeysetResetFile().exists()) {
+                    completePendingKeysetResetCleanupLocked()
+                    return AuthState()
+                }
+                if (pendingAuthClearFile().exists()) {
+                    retryPendingLocalAuthClearIfNeeded()
+                    return AuthState()
+                }
+                val alreadyLoaded = currentAuthState.get()
+                if (alreadyLoaded != null) {
+                    return alreadyLoaded
+                }
+                if (aead == null) {
+                    return AuthState()
+                }
+                val prefs = runBlocking { context.dataStore.data.first() }
+                authStateBackendUrlCached = prefs[KEY_STATE_BACKEND_URL]?.takeIf { it.isNotBlank() }
+                authStateBackendUrlLoaded = true
+                prefs[KEY_STATE_ENCRYPTED]
+            }
+            val primitive = aead ?: return AuthState()
             if (encryptedBase64 == null) {
                 AuthState()
             } else {

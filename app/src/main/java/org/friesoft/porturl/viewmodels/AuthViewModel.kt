@@ -555,15 +555,22 @@ class AuthViewModel @Inject constructor(
             if (demoModeManager.isDemoMode.value) return@launch
             val boundBackendUrl = result.boundBackendUrl
             val authState = result.authState
-            val currentSelectedUrl = _selectedBackendUrl.value
-                ?: runCatching { settingsRepository.backendUrl.first() }.getOrNull().also {
-                    _selectedBackendUrl.value = it
-                }
+            val currentSelectedUrl = runCatching { settingsRepository.backendUrl.first() }.getOrNull()
+                ?.also { _selectedBackendUrl.value = it }
+                ?: _selectedBackendUrl.value
             if (boundBackendUrl == null || !authState.isAuthorized) {
                 if (boundBackendUrl == null) {
                     Log.w("AuthViewModel", "Missing authorization transaction backend binding; requiring a fresh login")
                 }
                 _loginError.value = R.string.authviewmodel_error_could_not_connect_backend
+                syncAuthStateFromManager(selectedBackendUrl = currentSelectedUrl)
+                return@launch
+            }
+            if (!isAppAuthUsableForBackend(authState, boundBackendUrl, currentSelectedUrl)) {
+                Log.w(
+                    "AuthViewModel",
+                    "Ignoring authorization response for backend $boundBackendUrl; selected backend is $currentSelectedUrl"
+                )
                 syncAuthStateFromManager(selectedBackendUrl = currentSelectedUrl)
                 return@launch
             }
