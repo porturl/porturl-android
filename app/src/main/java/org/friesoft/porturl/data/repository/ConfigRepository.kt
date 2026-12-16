@@ -61,6 +61,9 @@ data class TelemetryInfo(
 interface ConfigService {
     @GET("actuator/info")
     suspend fun getAppConfig(): AppConfig
+
+    @GET
+    suspend fun getAppConfigAtUrl(@retrofit2.http.Url fullUrl: String): AppConfig
 }
 
 @Singleton
@@ -86,6 +89,15 @@ class ConfigRepository @Inject constructor(
 
     suspend fun getIssuerUri(): String {
         return getAppConfig().auth.issuerUri
+    }
+
+    suspend fun getIssuerUriForBackend(backendUrl: String): String {
+        if (demoModeManager.isDemoMode.value) {
+            return demoBackendStore.getAppConfigSnapshot().auth.issuerUri
+        }
+        val normalized = org.friesoft.porturl.data.auth.RestoredSession.normalizeBackendUrl(backendUrl)
+        require(normalized.isNotEmpty()) { "Backend URL must not be empty" }
+        return configService.getAppConfigAtUrl("$normalized/actuator/info").auth.issuerUri
     }
 
     suspend fun getTelemetryStatus(): TelemetryInfo? {

@@ -100,7 +100,6 @@ class AuthViewModel @Inject constructor(
 
     private var authExchangeJob: kotlinx.coroutines.Job? = null
     private var restoreBackfillJob: kotlinx.coroutines.Job? = null
-    private var pendingLoginBackendUrl: String? = null
 
     val backendUrl: StateFlow<String> = settingsRepository.backendUrl
         .stateIn(
@@ -143,13 +142,12 @@ class AuthViewModel @Inject constructor(
 
         viewModelScope.launch {
             if (!demoModeManager.isDemoMode.value && authStateManager.hasPendingLocalAuthClear()) {
-                val localCleared = authStateManager.retryPendingLocalAuthClearIfNeeded()
-                restoreCredentialManager.clearRestoreCredential(revokeOnServer = false)
+                val recovered = restoreCredentialManager.recoverPendingClearOnStartup()
                 _authState.value = AuthState()
                 _hasRestoredSession.value = false
                 _isRestoringSession.value = false
-                if (!localCleared) {
-                    Log.w("AuthViewModel", "Pending durable local auth clear still incomplete at startup")
+                if (!recovered) {
+                    Log.w("AuthViewModel", "Pending durable local/provider auth clear still incomplete at startup")
                 }
                 return@launch
             }
@@ -454,10 +452,8 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             try {
                 clearLoginError()
-                pendingLoginBackendUrl = org.friesoft.porturl.data.auth.RestoredSession.normalizeBackendUrl(
-                    settingsRepository.backendUrl.first()
-                )
-                authService.performAuthorizationRequest(launcher)
+                val selectedBackendUrl = settingsRepository.backendUrl.first()
+                authService.performAuthorizationRequest(launcher, selectedBackendUrl)
             } catch (e: Exception) {
                 Log.e("AuthViewModel", "Login failed: Could not get SSO config from backend.", e)
                 _loginError.value = R.string.authviewmodel_error_could_not_connect_backend
@@ -469,17 +465,21 @@ class AuthViewModel @Inject constructor(
         if (demoModeManager.isDemoMode.value) return
         authExchangeJob?.cancel()
         authExchangeJob = viewModelScope.launch {
-            val loginBackendUrl = pendingLoginBackendUrl
-                ?: runCatching {
-                    org.friesoft.porturl.data.auth.RestoredSession.normalizeBackendUrl(
-                        settingsRepository.backendUrl.first()
-                    )
-                }.getOrNull()
-            pendingLoginBackendUrl = null
-            val authState = authService.handleAuthorizationResponse(intent)
+            val result = authService.handleAuthorizationResponse(intent)
             if (demoModeManager.isDemoMode.value) return@launch
+            val boundBackendUrl = result.boundBackendUrl
+            val authState = result.authState
+            if (boundBackendUrl == null || !authState.isAuthorized) {
+                if (boundBackendUrl == null) {
+                    Log.w("AuthViewModel", "Missing authorization transaction backend binding; requiring a fresh login")
+                }
+                _loginError.value = R.string.authviewmodel_error_could_not_connect_backend
+                _authState.value = AuthState()
+                _hasRestoredSession.value = false
+                return@launch
+            }
             try {
-                authStateManager.replace(authState, backendUrl = loginBackendUrl)
+                authStateManager.replace(authState, backendUrl = boundBackendUrl)
             } catch (e: IllegalStateException) {
                 Log.e("AuthViewModel", "Failed to securely persist AuthState after login", e)
                 _loginError.value = R.string.authviewmodel_error_could_not_connect_backend

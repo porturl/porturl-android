@@ -197,7 +197,7 @@ class RestoredSessionTest {
     }
 
     @Test
-    fun `PendingRevocationQueueLogic collapses rotated tokens without silently evicting distinct entries`() {
+    fun `PendingRevocationQueueLogic preserves distinct unconfirmed tokens and deduplicates exact matches`() {
         val initial = (1..25).map { i ->
             PendingBackendRevocation(
                 credentialId = "cred-$i",
@@ -207,23 +207,24 @@ class RestoredSessionTest {
                 requiresAuth = true
             )
         }
-        val rotated1 = PendingBackendRevocation(
+        val rotatedNew = PendingBackendRevocation(
             credentialId = "cred-rot",
-            refreshToken = "rt-old",
+            refreshToken = "rt-new",
             backendUrl = "https://Backend-Rot.example.com/TeamA/",
             accountSubject = "sub-rot",
             requiresAuth = false
         )
-        val rotated2 = rotated1.copy(refreshToken = "rt-new")
+        val obsoleteOld = rotatedNew.copy(refreshToken = "rt-old")
 
-        val merged1 = PendingRevocationQueueLogic.merge(initial, listOf(rotated1))
+        val merged1 = PendingRevocationQueueLogic.merge(initial, listOf(rotatedNew, rotatedNew))
         assertEquals(26, merged1.size)
 
-        val merged2 = PendingRevocationQueueLogic.merge(merged1, listOf(rotated2))
-        assertEquals(26, merged2.size)
+        // Adding an obsolete token later (e.g. from expiry after failed rotated save) must NOT evict rt-new
+        val merged2 = PendingRevocationQueueLogic.merge(merged1, listOf(obsoleteOld))
+        assertEquals(27, merged2.size)
         assertTrue(merged2.any { it.credentialId == "cred-1" })
         assertTrue(merged2.any { it.credentialId == "cred-rot" && it.refreshToken == "rt-new" })
-        assertFalse(merged2.any { it.refreshToken == "rt-old" })
+        assertTrue(merged2.any { it.credentialId == "cred-rot" && it.refreshToken == "rt-old" })
     }
 
     @Test

@@ -149,12 +149,15 @@ class RestoredSessionRefresher @Inject constructor(
         if (response.isSuccessful) {
             val body = response.body()
                 ?: return RefreshResult.TransientError(IOException("Empty refresh response body"))
+            val subject = RestoreCredentialManager.extractSubjectFromJwt(body.accessToken)
+                ?: latest.accountSubject
             val refreshed = RestoredSession(
                 accessToken = body.accessToken,
                 refreshToken = body.refreshToken,
                 expiresAtEpochSeconds = (System.currentTimeMillis() / 1000L) + body.expiresIn,
                 credentialId = body.credentialId ?: latest.credentialId,
-                backendUrl = RestoredSession.normalizeBackendUrl(issuingBackendUrl)
+                backendUrl = RestoredSession.normalizeBackendUrl(issuingBackendUrl),
+                accountSubject = subject
             )
             val saved = authStateManager.saveRestoredSessionIfGenerationMatches(startGeneration, refreshed)
             if (saved) {
@@ -163,8 +166,8 @@ class RestoredSessionRefresher @Inject constructor(
             }
             // The issuer already rotated the refresh token and invalidated the previous one, but
             // Android could not adopt the replacement (either due to a competing logout/login or a
-            // secure-persistence refusal). Immediately reconcile with the issuing backend and fall
-            // back to the durable revocation queue if the immediate revoke does not confirm.
+            // secure-persistence refusal). Queue revocation BEFORE waiting on the network so
+            // interruption cannot lose it, then try immediate confirmation.
             reconcileUnadoptedRotatedToken(refreshed)
             if (authStateManager.currentSessionGeneration != startGeneration) {
                 return RefreshResult.StaleSession
@@ -185,34 +188,33 @@ class RestoredSessionRefresher @Inject constructor(
     }
 
     private fun reconcileUnadoptedRotatedToken(refreshed: RestoredSession) {
-        val pinnedRevokeUrl = RestoreCredentialManager.buildPinnedRevokeUrl(refreshed.backendUrl)
-        val confirmed = if (pinnedRevokeUrl != null) {
-            runCatching {
-                val resp = runBlocking {
-                    pinnedRevokeApi.revokeRestoreCredential(
-                        fullUrl = pinnedRevokeUrl,
-                        request = RestoreCredentialRevokeRequest(
-                            credentialId = refreshed.credentialId,
-                            refreshToken = refreshed.refreshToken
-                        ),
-                        authorization = null
-                    )
-                }
-                RestoreCredentialManager.classifyRevokeResponse(resp.code(), useAuthenticatedApi = false) ==
-                    RestoreCredentialManager.RevokeOutcome.CONFIRMED
-            }.getOrDefault(false)
-        } else {
-            false
-        }
-        if (!confirmed) {
-            authStateManager.enqueuePendingBackendRevocation(
-                PendingBackendRevocation(
-                    credentialId = refreshed.credentialId,
-                    refreshToken = refreshed.refreshToken,
-                    backendUrl = refreshed.backendUrl,
-                    requiresAuth = false
+        val pending = PendingBackendRevocation(
+            credentialId = refreshed.credentialId,
+            refreshToken = refreshed.refreshToken,
+            backendUrl = refreshed.backendUrl,
+            accountSubject = refreshed.accountSubject.ifBlank {
+                RestoreCredentialManager.extractSubjectFromJwt(refreshed.accessToken).orEmpty()
+            },
+            requiresAuth = false
+        )
+        authStateManager.enqueuePendingBackendRevocation(pending)
+        val pinnedRevokeUrl = RestoreCredentialManager.buildPinnedRevokeUrl(refreshed.backendUrl) ?: return
+        val confirmed = runCatching {
+            val resp = runBlocking {
+                pinnedRevokeApi.revokeRestoreCredential(
+                    fullUrl = pinnedRevokeUrl,
+                    request = RestoreCredentialRevokeRequest(
+                        credentialId = refreshed.credentialId,
+                        refreshToken = refreshed.refreshToken
+                    ),
+                    authorization = null
                 )
-            )
+            }
+            RestoreCredentialManager.classifyRevokeResponse(resp.code(), useAuthenticatedApi = false) ==
+                RestoreCredentialManager.RevokeOutcome.CONFIRMED
+        }.getOrDefault(false)
+        if (confirmed) {
+            authStateManager.removePendingBackendRevocation(pending)
         }
     }
 

@@ -44,8 +44,17 @@ class AuthService @Inject constructor(
 ) {
     private val authService = AuthorizationService(context, appAuthConfiguration)
 
-    private suspend fun getAuthServiceConfig(): AuthorizationServiceConfiguration {
-        val issuerUri = configRepository.getIssuerUri().toUri()
+    data class AuthorizationResult(
+        val authState: AuthState,
+        val boundBackendUrl: String?
+    )
+
+    private suspend fun getAuthServiceConfig(backendUrl: String? = null): AuthorizationServiceConfiguration {
+        val issuerUri = if (backendUrl.isNullOrBlank()) {
+            configRepository.getIssuerUri().toUri()
+        } else {
+            configRepository.getIssuerUriForBackend(backendUrl).toUri()
+        }
         android.util.Log.d("AuthService", "Fetching OIDC config from $issuerUri using $connectionBuilder")
         return suspendCancellableCoroutine { continuation ->
             AuthorizationServiceConfiguration.fetchFromIssuer(
@@ -64,8 +73,13 @@ class AuthService @Inject constructor(
         }
     }
 
-    suspend fun performAuthorizationRequest(launcher: ActivityResultLauncher<Intent>) {
-        val config = getAuthServiceConfig()
+    suspend fun performAuthorizationRequest(
+        launcher: ActivityResultLauncher<Intent>,
+        backendUrl: String
+    ) {
+        val normalizedBackendUrl = RestoredSession.normalizeBackendUrl(backendUrl)
+        require(normalizedBackendUrl.isNotEmpty()) { "Backend URL must be configured before sign-in" }
+        val config = getAuthServiceConfig(normalizedBackendUrl)
         val authRequest = AuthorizationRequest.Builder(
             config,
             "porturl-android",
@@ -74,16 +88,22 @@ class AuthService @Inject constructor(
         ).setScope("openid profile email offline_access")
             .build()
 
+        val state = authRequest.state
+        if (state.isNullOrBlank() || !authStateManager.savePendingAuthorizationBackend(state, normalizedBackendUrl)) {
+            throw IllegalStateException("Failed to persist authorization transaction backend binding")
+        }
+
         val authIntent = authService.getAuthorizationRequestIntent(authRequest)
         launcher.launch(authIntent)
     }
 
-    suspend fun handleAuthorizationResponse(intent: Intent): AuthState {
+    suspend fun handleAuthorizationResponse(intent: Intent): AuthorizationResult {
         val resp = AuthorizationResponse.fromIntent(intent)
         val authEx = AuthorizationException.fromIntent(intent)
+        val boundBackendUrl = authStateManager.consumePendingAuthorizationBackend(resp?.state)
         val authState = AuthState(resp, authEx)
 
-        if (resp != null) {
+        if (resp != null && boundBackendUrl != null) {
             try {
                 // This suspendCoroutine will now throw an exception on failure
                 val tokenResponse = suspendCancellableCoroutine { continuation ->
@@ -105,7 +125,7 @@ class AuthService @Inject constructor(
                 authState.update(null as TokenResponse?, tokenEx)
             }
         }
-        return authState
+        return AuthorizationResult(authState = authState, boundBackendUrl = boundBackendUrl)
     }
 
     /**
@@ -156,9 +176,8 @@ class AuthService @Inject constructor(
             }
         }
 
-        val refreshToken = state.refreshToken
-
-        if (refreshToken == null) {
+        val initialRefreshToken = state.refreshToken
+        if (initialRefreshToken == null) {
             android.util.Log.w("AuthService", "No refresh token available for forced refresh")
             val expiredGeneration = authStateManager.clearAuthStateIfGenerationMatches(startGeneration)
             if (expiredGeneration != null) {
@@ -167,34 +186,53 @@ class AuthService @Inject constructor(
             return
         }
 
-        try {
-            val tokenResponse = suspendCancellableCoroutine { continuation ->
-                val request = state.createTokenRefreshRequest()
-                authService.performTokenRequest(request) { response, ex ->
-                    when {
-                        response != null -> continuation.resume(response)
-                        ex != null -> continuation.resumeWithException(ex)
-                        else -> continuation.resumeWithException(RuntimeException("Unknown refresh error"))
-                    }
+        val refreshFailure = withContext(ioDispatcher) {
+            synchronized(authStateManager.appAuthRefreshLock) {
+                if (authStateManager.currentSessionGeneration != startGeneration) {
+                    return@synchronized null
                 }
+                val latestState = authStateManager.current
+                if (!latestState.isAuthorized || latestState.refreshToken == null) {
+                    return@synchronized null
+                }
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var failure: Exception? = null
+                try {
+                    val request = latestState.createTokenRefreshRequest()
+                    authService.performTokenRequest(request) { response, ex ->
+                        try {
+                            if (response != null) {
+                                latestState.update(response, null)
+                                if (authStateManager.replaceIfGenerationMatches(startGeneration, latestState)) {
+                                    android.util.Log.d("AuthService", "Forced token refresh successful")
+                                } else {
+                                    android.util.Log.d("AuthService", "Discarding stale forced token refresh due to generation change")
+                                }
+                            } else {
+                                failure = ex ?: RuntimeException("Unknown refresh error")
+                            }
+                        } catch (persistEx: Exception) {
+                            failure = persistEx
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+                    latch.await()
+                } catch (e: Exception) {
+                    failure = e
+                }
+                failure
             }
-            state.update(tokenResponse, null)
-            if (authStateManager.replaceIfGenerationMatches(startGeneration, state)) {
-                android.util.Log.d("AuthService", "Forced token refresh successful")
-            } else {
-                android.util.Log.d("AuthService", "Discarding stale forced token refresh due to generation change")
-            }
-        } catch (ex: kotlinx.coroutines.CancellationException) {
-            throw ex
-        } catch (ex: Exception) {
-            android.util.Log.e("AuthService", "Forced token refresh failed", ex)
-            if (isSessionExpiredAuthError(ex)) {
+        }
+        if (refreshFailure != null) {
+            android.util.Log.e("AuthService", "Forced token refresh failed", refreshFailure)
+            if (isSessionExpiredAuthError(refreshFailure)) {
                 val expiredGeneration = authStateManager.clearAuthStateIfGenerationMatches(startGeneration)
                 if (expiredGeneration != null) {
                     sessionExpiredNotifier.notifySessionExpired(expiredGeneration)
                 }
             } else {
-                throw ex
+                throw refreshFailure
             }
         }
     }

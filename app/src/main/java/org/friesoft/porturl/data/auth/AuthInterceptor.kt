@@ -75,45 +75,63 @@ class AuthInterceptor @Inject constructor(
         startGeneration: Long
     ): Response {
         var request = originalRequest
-        val latch = CountDownLatch(1)
         var newRequest: okhttp3.Request? = null
         var transientRefreshError: Throwable? = null
-        val authService = AuthorizationService(context, appAuthConfiguration)
 
-        try {
-            authState.performActionWithFreshTokens(authService) { accessToken, _, ex ->
-                try {
-                    if (ex != null) {
-                        Log.e(TAG, "Token refresh failed. Type: ${ex.type}, Code: ${ex.code}, Error: ${ex.error}, Description: ${ex.errorDescription}", ex)
-                        if (isSessionExpiredAuthError(ex)) {
-                            expireSessionIfGenerationMatches(startGeneration)
-                        } else {
-                            transientRefreshError = ex
-                        }
-                    } else if (accessToken != null) {
-                        try {
-                            if (authStateManager.replaceIfGenerationMatches(startGeneration, authState)) {
-                                Log.d(TAG, "Fresh token obtained: ${accessToken.take(10)}...")
-                                newRequest = chain.request().newBuilder()
-                                    .header("Authorization", "Bearer $accessToken")
-                                    .build()
-                            } else {
-                                Log.d(TAG, "Discarding stale AppAuth token refresh due to session generation change")
-                            }
-                        } catch (persistEx: IllegalStateException) {
-                            Log.e(TAG, "Failed to securely persist refreshed AppAuth state", persistEx)
-                            transientRefreshError = persistEx
-                        }
-                    } else {
-                        Log.w(TAG, "No access token and no exception.")
-                    }
-                } finally {
-                    latch.countDown()
-                }
+        synchronized(authStateManager.appAuthRefreshLock) {
+            if (authStateManager.currentSessionGeneration != startGeneration) {
+                Log.d(TAG, "Skipping stale AppAuth refresh before dispatch due to generation change")
+                return@synchronized
             }
-            latch.await()
-        } finally {
-            authService.dispose()
+            val latestState = authStateManager.current
+            if (!latestState.isAuthorized) {
+                return@synchronized
+            }
+            val existingAccessToken = latestState.accessToken
+            if (!latestState.needsTokenRefresh && !existingAccessToken.isNullOrBlank()) {
+                newRequest = chain.request().newBuilder()
+                    .header("Authorization", "Bearer $existingAccessToken")
+                    .build()
+                return@synchronized
+            }
+
+            val latch = CountDownLatch(1)
+            val authService = AuthorizationService(context, appAuthConfiguration)
+            try {
+                latestState.performActionWithFreshTokens(authService) { accessToken, _, ex ->
+                    try {
+                        if (ex != null) {
+                            Log.e(TAG, "Token refresh failed. Type: ${ex.type}, Code: ${ex.code}, Error: ${ex.error}, Description: ${ex.errorDescription}", ex)
+                            if (isSessionExpiredAuthError(ex)) {
+                                expireSessionIfGenerationMatches(startGeneration)
+                            } else {
+                                transientRefreshError = ex
+                            }
+                        } else if (accessToken != null) {
+                            try {
+                                if (authStateManager.replaceIfGenerationMatches(startGeneration, latestState)) {
+                                    Log.d(TAG, "Fresh token obtained: ${accessToken.take(10)}...")
+                                    newRequest = chain.request().newBuilder()
+                                        .header("Authorization", "Bearer $accessToken")
+                                        .build()
+                                } else {
+                                    Log.d(TAG, "Discarding stale AppAuth token refresh due to session generation change")
+                                }
+                            } catch (persistEx: IllegalStateException) {
+                                Log.e(TAG, "Failed to securely persist refreshed AppAuth state", persistEx)
+                                transientRefreshError = persistEx
+                            }
+                        } else {
+                            Log.w(TAG, "No access token and no exception.")
+                        }
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                latch.await()
+            } finally {
+                authService.dispose()
+            }
         }
 
         transientRefreshError?.let { error ->

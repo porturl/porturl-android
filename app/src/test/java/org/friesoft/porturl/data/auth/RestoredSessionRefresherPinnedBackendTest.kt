@@ -150,56 +150,116 @@ class RestoredSessionRefresherPinnedBackendTest {
     }
 
     @Test
-    fun `pinned revoke and refresh clients do not follow 307 redirects to another origin`() = runBlocking {
-        val dispatchedUrls = mutableListOf<String>()
-        val noRedirectClient = OkHttpClient.Builder()
-            .followRedirects(false)
-            .followSslRedirects(false)
-            .addInterceptor { chain ->
-                val req = chain.request()
-                dispatchedUrls.add(req.url.toString())
-                Response.Builder()
-                    .request(req)
-                    .protocol(Protocol.HTTP_1_1)
-                    .code(307)
-                    .message("Temporary Redirect")
-                    .header("Location", "https://evil.example.com/steal")
-                    .body("".toResponseBody(null))
-                    .build()
+    fun `production pinned no-redirect client does not follow 307 redirects to another loopback origin`() = runBlocking {
+        val targetHits = java.util.concurrent.atomic.AtomicInteger(0)
+        val targetServer = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+        val redirectServer = java.net.ServerSocket(0, 50, java.net.InetAddress.getByName("127.0.0.1"))
+
+        fun drainHttpRequest(socket: java.net.Socket) {
+            val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
+            var contentLength = 0
+            while (true) {
+                val line = reader.readLine() ?: break
+                if (line.isEmpty()) break
+                if (line.startsWith("Content-Length:", ignoreCase = true)) {
+                    contentLength = line.substringAfter(":").trim().toIntOrNull() ?: 0
+                }
             }
-            .build()
+            if (contentLength > 0) {
+                val buf = CharArray(contentLength)
+                var read = 0
+                while (read < contentLength) {
+                    val n = reader.read(buf, read, contentLength - read)
+                    if (n <= 0) break
+                    read += n
+                }
+            }
+        }
 
-        val retrofit = Retrofit.Builder()
-            .baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
-            .client(noRedirectClient)
-            .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
-            .build()
+        val targetThread = Thread {
+            while (!targetServer.isClosed) {
+                try {
+                    targetServer.accept().use { socket ->
+                        drainHttpRequest(socket)
+                        targetHits.incrementAndGet()
+                        val resp = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        socket.getOutputStream().write(resp.toByteArray(Charsets.UTF_8))
+                        socket.getOutputStream().flush()
+                    }
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }.apply { isDaemon = true; start() }
 
-        val pinnedRevokeApi = retrofit.create(PinnedRestoreRevokeApi::class.java)
-        val pinnedRefreshApi = retrofit.create(PinnedRestoreRefreshApi::class.java)
+        val redirectThread = Thread {
+            while (!redirectServer.isClosed) {
+                try {
+                    redirectServer.accept().use { socket ->
+                        drainHttpRequest(socket)
+                        val resp = buildString {
+                            append("HTTP/1.1 307 Temporary Redirect\r\n")
+                            append("Location: http://127.0.0.1:${targetServer.localPort}/steal\r\n")
+                            append("Content-Length: 0\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }
+                        socket.getOutputStream().write(resp.toByteArray(Charsets.UTF_8))
+                        socket.getOutputStream().flush()
+                    }
+                } catch (_: Exception) {
+                    break
+                }
+            }
+        }.apply { isDaemon = true; start() }
 
-        val revokeUrl = RestoreCredentialManager.buildPinnedRevokeUrl("https://backend-a.example.com")!!
-        val revokeResp = pinnedRevokeApi.revokeRestoreCredential(
-            fullUrl = revokeUrl,
-            request = RestoreCredentialRevokeRequest(credentialId = "cred-a", refreshToken = "secret-rt"),
-            authorization = "Bearer secret-jwt"
-        )
-        assertEquals(307, revokeResp.code())
+        try {
+            val baseRedirectingClient = OkHttpClient.Builder().build()
+            val productionNoRedirectClient = org.friesoft.porturl.di.AppModule
+                .providePinnedNoRedirectOkHttpClient(baseRedirectingClient)
 
-        val refreshUrl = RestoredSessionRefresher.buildPinnedRefreshUrl("https://backend-a.example.com")!!
-        val refreshResp = pinnedRefreshApi.refreshRestoredSession(
-            fullUrl = refreshUrl,
-            request = RestoredSessionRefreshRequest(refreshToken = "secret-rt")
-        )
-        assertEquals(307, refreshResp.code())
+            val prodRetrofit = Retrofit.Builder()
+                .baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
+                .client(productionNoRedirectClient)
+                .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+                .build()
 
-        assertEquals(
-            listOf(
-                "https://backend-a.example.com/api/auth/restore-credential/revoke",
-                "https://backend-a.example.com/api/auth/restore-credential/refresh"
-            ),
-            dispatchedUrls
-        )
+            val pinnedRevokeApi = prodRetrofit.create(PinnedRestoreRevokeApi::class.java)
+            val pinnedRefreshApi = prodRetrofit.create(PinnedRestoreRefreshApi::class.java)
+            val origin1 = "http://127.0.0.1:${redirectServer.localPort}"
+
+            val revokeResp = pinnedRevokeApi.revokeRestoreCredential(
+                fullUrl = RestoreCredentialManager.buildPinnedRevokeUrl(origin1)!!,
+                request = RestoreCredentialRevokeRequest(credentialId = "cred-a", refreshToken = "secret-rt"),
+                authorization = "Bearer secret-jwt"
+            )
+            assertEquals(307, revokeResp.code())
+
+            val refreshResp = pinnedRefreshApi.refreshRestoredSession(
+                fullUrl = RestoredSessionRefresher.buildPinnedRefreshUrl(origin1)!!,
+                request = RestoredSessionRefreshRequest(refreshToken = "secret-rt")
+            )
+            assertEquals(307, refreshResp.code())
+            assertEquals("Production no-redirect client must never follow 307 to origin 2", 0, targetHits.get())
+
+            // Control check: base client with redirects enabled DOES follow 307 to origin 2
+            val controlRetrofit = Retrofit.Builder()
+                .baseUrl(DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL)
+                .client(baseRedirectingClient)
+                .addConverterFactory(json.asConverterFactory("application/json".toMediaType()))
+                .build()
+            val controlRevokeApi = controlRetrofit.create(PinnedRestoreRevokeApi::class.java)
+            val controlResp = controlRevokeApi.revokeRestoreCredential(
+                fullUrl = RestoreCredentialManager.buildPinnedRevokeUrl(origin1)!!,
+                request = RestoreCredentialRevokeRequest(credentialId = "cred-a", refreshToken = "control-rt")
+            )
+            assertEquals(204, controlResp.code())
+            assertEquals("Control client with redirects enabled should reach origin 2", 1, targetHits.get())
+        } finally {
+            redirectServer.close()
+            targetServer.close()
+            redirectThread.join(1000)
+            targetThread.join(1000)
+        }
     }
 
     @Test
