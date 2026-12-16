@@ -209,10 +209,15 @@ class AuthViewModel @Inject constructor(
                     val normalized = org.friesoft.porturl.data.auth.RestoredSession.normalizeBackendUrl(url)
                     val backendChanged = lastObservedNormalizedUrl != null && lastObservedNormalizedUrl != normalized
                     lastObservedNormalizedUrl = normalized
-                    val sessionCleared = if (backendChanged) {
-                        authStateManager.onBackendUrlChanged(url)
-                    } else {
-                        authStateManager.clearRestoredSessionIfDifferentBackend(url)
+                    val sessionCleared = try {
+                        if (backendChanged) {
+                            authStateManager.onBackendUrlChanged(url)
+                        } else {
+                            authStateManager.clearRestoredSessionIfDifferentBackend(url)
+                        }
+                    } catch (e: IllegalStateException) {
+                        Log.e("AuthViewModel", "Failed to durably invalidate previous backend restored session", e)
+                        true
                     }
                     if (sessionCleared || (!authStateManager.isAuthenticated && _hasRestoredSession.value)) {
                         _authState.value = AuthState()

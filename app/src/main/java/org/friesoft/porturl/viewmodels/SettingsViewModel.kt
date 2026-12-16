@@ -404,8 +404,16 @@ class SettingsViewModel @Inject constructor(
             if (configRepository.validateBackendUrl(url)) {
                 val previousUrl = settingsRepository.backendUrl.first()
                 if (RestoredSession.normalizeBackendUrl(previousUrl) != RestoredSession.normalizeBackendUrl(url)) {
-                    // Invalidate any pending restore commit or active session tied to the previous backend
-                    authStateManager.onBackendUrlChanged(url)
+                    // Invalidate any pending restore commit or active session tied to the previous backend.
+                    // Abort switching if durable invalidation fails so the previous session cannot revive.
+                    try {
+                        authStateManager.onBackendUrlChanged(url)
+                    } catch (e: IllegalStateException) {
+                        android.util.Log.e("SettingsViewModel", "Failed to durably invalidate previous backend session", e)
+                        _validationState.value = ValidationState.ERROR
+                        userMessage.emit(context.getString(R.string.settingsviewmodel_error_could_not_connect_url))
+                        return@launch
+                    }
                 }
                 // If valid, save it to persistent storage
                 settingsRepository.saveBackendUrl(url)

@@ -154,6 +154,7 @@ class AuthService @Inject constructor(
         }
 
         val startGeneration = authStateManager.currentSessionGeneration
+        val startAppAuthSessionId = authStateManager.currentAppAuthSessionId
         val state = authStateManager.current
         if (!state.isAuthorized && authStateManager.currentRestoredSession != null) {
             val result = withContext(ioDispatcher) {
@@ -176,7 +177,12 @@ class AuthService @Inject constructor(
             }
         }
 
-        val initialRefreshToken = state.refreshToken
+        val pendingForSessionCheck = authStateManager.pendingUnsavedRefreshedAppAuth.get()
+        val initialRefreshToken = if (pendingForSessionCheck != null && pendingForSessionCheck.first == startAppAuthSessionId) {
+            pendingForSessionCheck.second.refreshToken
+        } else {
+            state.refreshToken
+        }
         if (initialRefreshToken == null) {
             android.util.Log.w("AuthService", "No refresh token available for forced refresh")
             val expiredGeneration = authStateManager.clearAuthStateIfGenerationMatches(startGeneration)
@@ -188,14 +194,36 @@ class AuthService @Inject constructor(
 
         val refreshFailure = withContext(ioDispatcher) {
             synchronized(authStateManager.appAuthRefreshLock) {
-                if (authStateManager.currentSessionGeneration != startGeneration) {
+                if (authStateManager.currentAppAuthSessionId != startAppAuthSessionId) {
                     return@synchronized null
                 }
-                val latestState = authStateManager.current
-                if (!latestState.isAuthorized || latestState.refreshToken == null) {
+
+                // If a previous refresh rotated the token but failed to persist, retry saving it
+                // before creating a refresh request so we never resend a spent refresh token.
+                val pendingPair = authStateManager.pendingUnsavedRefreshedAppAuth.get()
+                val baseState: AuthState = if (pendingPair != null && pendingPair.first == startAppAuthSessionId) {
+                    try {
+                        if (!authStateManager.replaceIfAppAuthSessionMatches(startAppAuthSessionId, pendingPair.second)) {
+                            authStateManager.clearPendingRefreshedAppAuthIfMatches(pendingPair)
+                            return@synchronized null
+                        }
+                        authStateManager.clearPendingRefreshedAppAuthIfMatches(pendingPair)
+                        pendingPair.second
+                    } catch (persistEx: Exception) {
+                        android.util.Log.e("AuthService", "Retry persisting pending rotated AppAuth state failed before forced refresh", persistEx)
+                        return@synchronized persistEx
+                    }
+                } else {
+                    if (pendingPair != null && pendingPair.first != authStateManager.currentAppAuthSessionId) {
+                        authStateManager.clearPendingRefreshedAppAuthIfMatches(pendingPair)
+                    }
+                    authStateManager.current
+                }
+
+                if (!baseState.isAuthorized || baseState.refreshToken == null) {
                     return@synchronized null
                 }
-                val workingCopy = AuthState.jsonDeserialize(latestState.jsonSerializeString())
+                val workingCopy = AuthState.jsonDeserialize(baseState.jsonSerializeString())
                 val latch = java.util.concurrent.CountDownLatch(1)
                 var failure: Exception? = null
                 try {
@@ -204,16 +232,23 @@ class AuthService @Inject constructor(
                         try {
                             if (response != null) {
                                 workingCopy.update(response, null)
-                                if (authStateManager.replaceIfGenerationMatches(startGeneration, workingCopy)) {
-                                    android.util.Log.d("AuthService", "Forced token refresh successful")
-                                } else {
-                                    android.util.Log.d("AuthService", "Discarding stale forced token refresh due to generation change")
+                                try {
+                                    if (authStateManager.replaceIfAppAuthSessionMatches(startAppAuthSessionId, workingCopy)) {
+                                        android.util.Log.d("AuthService", "Forced token refresh successful")
+                                    } else {
+                                        android.util.Log.d("AuthService", "Discarding stale forced token refresh due to AppAuth session change")
+                                    }
+                                } catch (persistEx: Exception) {
+                                    // Retain the rotated state for the same installed AppAuth session
+                                    // while still propagating the storage error to the caller.
+                                    authStateManager.retainPendingRefreshedAppAuth(startAppAuthSessionId, workingCopy)
+                                    failure = persistEx
                                 }
                             } else {
                                 failure = ex ?: RuntimeException("Unknown refresh error")
                             }
-                        } catch (persistEx: Exception) {
-                            failure = persistEx
+                        } catch (unexpectedEx: Exception) {
+                            failure = unexpectedEx
                         } finally {
                             latch.countDown()
                         }
@@ -228,7 +263,7 @@ class AuthService @Inject constructor(
         if (refreshFailure != null) {
             android.util.Log.e("AuthService", "Forced token refresh failed", refreshFailure)
             if (isSessionExpiredAuthError(refreshFailure)) {
-                val expiredGeneration = authStateManager.clearAuthStateIfGenerationMatches(startGeneration)
+                val expiredGeneration = authStateManager.clearAuthStateIfAppAuthSessionMatches(startAppAuthSessionId)
                 if (expiredGeneration != null) {
                     sessionExpiredNotifier.notifySessionExpired(expiredGeneration)
                 }

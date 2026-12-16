@@ -197,24 +197,40 @@ class RestoredSessionRefresher @Inject constructor(
             },
             requiresAuth = false
         )
-        authStateManager.enqueuePendingBackendRevocation(pending)
-        val pinnedRevokeUrl = RestoreCredentialManager.buildPinnedRevokeUrl(refreshed.backendUrl) ?: return
-        val confirmed = runCatching {
-            val resp = runBlocking {
-                pinnedRevokeApi.revokeRestoreCredential(
-                    fullUrl = pinnedRevokeUrl,
-                    request = RestoreCredentialRevokeRequest(
-                        credentialId = refreshed.credentialId,
-                        refreshToken = refreshed.refreshToken
-                    ),
-                    authorization = null
-                )
-            }
-            RestoreCredentialManager.classifyRevokeResponse(resp.code(), useAuthenticatedApi = false) ==
-                RestoreCredentialManager.RevokeOutcome.CONFIRMED
-        }.getOrDefault(false)
+        var durablyRecorded = authStateManager.enqueuePendingBackendRevocation(pending)
+        val pinnedRevokeUrl = RestoreCredentialManager.buildPinnedRevokeUrl(refreshed.backendUrl)
+        val confirmed = if (pinnedRevokeUrl != null) {
+            runCatching {
+                val resp = runBlocking {
+                    pinnedRevokeApi.revokeRestoreCredential(
+                        fullUrl = pinnedRevokeUrl,
+                        request = RestoreCredentialRevokeRequest(
+                            credentialId = refreshed.credentialId,
+                            refreshToken = refreshed.refreshToken
+                        ),
+                        authorization = null
+                    )
+                }
+                RestoreCredentialManager.classifyRevokeResponse(resp.code(), useAuthenticatedApi = false) ==
+                    RestoreCredentialManager.RevokeOutcome.CONFIRMED
+            }.getOrDefault(false)
+        } else {
+            false
+        }
         if (confirmed) {
             authStateManager.removePendingBackendRevocation(pending)
+            return
+        }
+        if (!durablyRecorded) {
+            durablyRecorded = authStateManager.enqueuePendingBackendRevocation(pending)
+        }
+        if (!durablyRecorded) {
+            val metadataSaved = authStateManager.enqueueRecoveryMetadataFallback(pending)
+            authStateManager.markPendingRestoreCredentialClear()
+            Log.e(
+                TAG,
+                "Incomplete unadopted rotated-token revocation handoff: immediate revoke unconfirmed and durable enqueue failed (recoveryMetadataSaved=$metadataSaved)"
+            )
         }
     }
 

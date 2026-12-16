@@ -56,9 +56,10 @@ class AuthInterceptor @Inject constructor(
 
     private fun proceedWithAuth(chain: Interceptor.Chain, originalRequest: okhttp3.Request): Response {
         val startGeneration = authStateManager.currentSessionGeneration
+        val startAppAuthSessionId = authStateManager.currentAppAuthSessionId
         val authState = authStateManager.current
         if (authState.isAuthorized) {
-            return proceedWithAppAuth(chain, originalRequest, authState, startGeneration)
+            return proceedWithAppAuth(chain, originalRequest, startAppAuthSessionId)
         }
 
         if (authStateManager.currentRestoredSession != null) {
@@ -71,40 +72,40 @@ class AuthInterceptor @Inject constructor(
     private fun proceedWithAppAuth(
         chain: Interceptor.Chain,
         originalRequest: okhttp3.Request,
-        authState: net.openid.appauth.AuthState,
-        startGeneration: Long
+        startAppAuthSessionId: Long
     ): Response {
         var request = originalRequest
         var newRequest: okhttp3.Request? = null
         var transientRefreshError: Throwable? = null
 
         synchronized(authStateManager.appAuthRefreshLock) {
-            if (authStateManager.currentSessionGeneration != startGeneration) {
-                Log.d(TAG, "Skipping stale AppAuth refresh before dispatch due to generation change")
+            if (authStateManager.currentAppAuthSessionId != startAppAuthSessionId) {
+                Log.d(TAG, "Skipping stale AppAuth refresh before dispatch due to session replacement or logout")
                 return@synchronized
             }
 
             // If a previous refresh rotated the token but failed to persist, retain that rotated
-            // state and retry persisting it before attaching any token or starting another refresh.
+            // state across backend switches while this AppAuth session remains installed, and retry
+            // persisting it before attaching any token or starting another refresh.
             val pendingPair = authStateManager.pendingUnsavedRefreshedAppAuth.get()
-            val pendingForGeneration = if (pendingPair != null && pendingPair.first == startGeneration) {
+            val pendingForSession = if (pendingPair != null && pendingPair.first == startAppAuthSessionId) {
                 pendingPair.second
             } else {
-                if (pendingPair != null) {
-                    authStateManager.pendingUnsavedRefreshedAppAuth.compareAndSet(pendingPair, null)
+                if (pendingPair != null && pendingPair.first != authStateManager.currentAppAuthSessionId) {
+                    authStateManager.clearPendingRefreshedAppAuthIfMatches(pendingPair)
                 }
                 null
             }
 
             val baseState: net.openid.appauth.AuthState
-            if (pendingForGeneration != null) {
+            if (pendingForSession != null) {
                 try {
-                    if (!authStateManager.replaceIfGenerationMatches(startGeneration, pendingForGeneration)) {
-                        authStateManager.pendingUnsavedRefreshedAppAuth.set(null)
+                    if (!authStateManager.replaceIfAppAuthSessionMatches(startAppAuthSessionId, pendingForSession)) {
+                        authStateManager.clearPendingRefreshedAppAuthIfMatches(pendingPair!!)
                         return@synchronized
                     }
-                    authStateManager.pendingUnsavedRefreshedAppAuth.set(null)
-                    baseState = pendingForGeneration
+                    authStateManager.clearPendingRefreshedAppAuthIfMatches(pendingPair!!)
+                    baseState = pendingForSession
                 } catch (persistEx: IllegalStateException) {
                     Log.e(TAG, "Retry persisting previously rotated AppAuth state failed", persistEx)
                     transientRefreshError = persistEx
@@ -136,27 +137,24 @@ class AuthInterceptor @Inject constructor(
                         if (ex != null) {
                             Log.e(TAG, "Token refresh failed. Type: ${ex.type}, Code: ${ex.code}, Error: ${ex.error}, Description: ${ex.errorDescription}", ex)
                             if (isSessionExpiredAuthError(ex)) {
-                                authStateManager.pendingUnsavedRefreshedAppAuth.set(null)
-                                expireSessionIfGenerationMatches(startGeneration)
+                                expireAppAuthSessionIfMatches(startAppAuthSessionId)
                             } else {
                                 transientRefreshError = ex
                             }
                         } else if (accessToken != null) {
                             try {
-                                if (authStateManager.replaceIfGenerationMatches(startGeneration, workingCopy)) {
-                                    authStateManager.pendingUnsavedRefreshedAppAuth.set(null)
+                                if (authStateManager.replaceIfAppAuthSessionMatches(startAppAuthSessionId, workingCopy)) {
                                     Log.d(TAG, "Fresh token obtained: ${accessToken.take(10)}...")
                                     newRequest = chain.request().newBuilder()
                                         .header("Authorization", "Bearer $accessToken")
                                         .build()
                                 } else {
-                                    authStateManager.pendingUnsavedRefreshedAppAuth.set(null)
-                                    Log.d(TAG, "Discarding stale AppAuth token refresh due to session generation change")
+                                    Log.d(TAG, "Discarding stale AppAuth token refresh due to AppAuth session change")
                                 }
                             } catch (persistEx: IllegalStateException) {
-                                // Retain the rotated AuthState so the next request retries saving it
-                                // instead of sending an unsaved token or reusing a rotated refresh token.
-                                authStateManager.pendingUnsavedRefreshedAppAuth.set(startGeneration to workingCopy)
+                                // Retain the rotated AuthState scoped to this installed AppAuth session
+                                // so the next request retries saving it instead of resending a spent token.
+                                authStateManager.retainPendingRefreshedAppAuth(startAppAuthSessionId, workingCopy)
                                 Log.e(TAG, "Failed to securely persist refreshed AppAuth state", persistEx)
                                 transientRefreshError = persistEx
                             }
@@ -204,6 +202,14 @@ class AuthInterceptor @Inject constructor(
             }
         }
 
+        // Bind the restored bearer strictly to the backend URL that DynamicBaseUrlInterceptor
+        // resolved for this request so a concurrent settings switch can never leak a token to
+        // another backend. Fail closed on mismatch instead of forwarding to the wrong backend.
+        if (!initialSuccess.session.matchesRequestUrl(originalRequest.url)) {
+            Log.w(TAG, "Refusing to attach restored bearer token: request target URL does not match session backend")
+            throw IOException("Restored session backend does not match request target URL")
+        }
+
         val authenticatedRequest = originalRequest.newBuilder()
             .header("Authorization", "Bearer ${initialSuccess.session.accessToken}")
             .build()
@@ -218,6 +224,10 @@ class AuthInterceptor @Inject constructor(
                 )
             ) {
                 is RestoredSessionRefresher.RefreshResult.Success -> {
+                    if (!retry.session.matchesRequestUrl(originalRequest.url)) {
+                        Log.w(TAG, "Refusing to attach retried restored bearer token: request target URL does not match session backend")
+                        throw IOException("Restored session backend does not match retry request target URL")
+                    }
                     val retriedRequest = originalRequest.newBuilder()
                         .header("Authorization", "Bearer ${retry.session.accessToken}")
                         .build()
@@ -245,6 +255,15 @@ class AuthInterceptor @Inject constructor(
 
     private fun expireSessionIfGenerationMatches(expectedGeneration: Long) {
         val expiredGeneration = authStateManager.clearAuthStateIfGenerationMatches(expectedGeneration)
+        if (expiredGeneration != null) {
+            runBlocking {
+                sessionNotifier.notifySessionExpired(expiredGeneration)
+            }
+        }
+    }
+
+    private fun expireAppAuthSessionIfMatches(expectedAppAuthSessionId: Long) {
+        val expiredGeneration = authStateManager.clearAuthStateIfAppAuthSessionMatches(expectedAppAuthSessionId)
         if (expiredGeneration != null) {
             runBlocking {
                 sessionNotifier.notifySessionExpired(expiredGeneration)

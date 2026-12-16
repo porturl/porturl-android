@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -259,5 +260,28 @@ class RestoredSessionTest {
         assertEquals(2, promoted.size)
         assertTrue(promoted.any { it.credentialId == "cred-auth" && it.requiresAuth })
         assertTrue(promoted.any { it.credentialId == "cred-secret" && it.requiresAuth && it.refreshToken == null })
+    }
+
+    @Test
+    fun `matchesRequestUrl binds restored bearer strictly to matching scheme host port and base path segments`() {
+        val session = RestoredSession(
+            accessToken = "tok",
+            refreshToken = "ref",
+            expiresAtEpochSeconds = 2_000L,
+            credentialId = "cred-1",
+            backendUrl = "https://Portal.Example.com/TeamA/"
+        )
+
+        assertTrue(session.matchesRequestUrl("https://portal.example.com/TeamA/api/applications".toHttpUrl()))
+        assertTrue(session.matchesRequestUrl("https://PORTAL.EXAMPLE.COM:443/TeamA".toHttpUrl()))
+        // Segment-boundary mismatch (TeamA2 != TeamA) and path case mismatch (teama != TeamA)
+        assertFalse(session.matchesRequestUrl("https://portal.example.com/TeamA2/api/applications".toHttpUrl()))
+        assertFalse(session.matchesRequestUrl("https://portal.example.com/teama/api/applications".toHttpUrl()))
+        // Different scheme, port, or host
+        assertFalse(session.matchesRequestUrl("http://portal.example.com/TeamA/api/applications".toHttpUrl()))
+        assertFalse(session.matchesRequestUrl("https://portal.example.com:8443/TeamA/api/applications".toHttpUrl()))
+        assertFalse(session.matchesRequestUrl("https://other.example.com/TeamA/api/applications".toHttpUrl()))
+        // Unbound session must fail closed for request URL attachment
+        assertFalse(session.copy(backendUrl = "").matchesRequestUrl("https://portal.example.com/TeamA/api/applications".toHttpUrl()))
     }
 }

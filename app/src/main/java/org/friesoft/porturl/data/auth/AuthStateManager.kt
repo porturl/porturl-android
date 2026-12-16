@@ -25,10 +25,16 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import net.openid.appauth.AuthState
+import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.friesoft.porturl.data.security.SecretStore
 import java.io.File
+import java.io.FileOutputStream
 import java.lang.ref.WeakReference
 import java.net.URI
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyStore
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
@@ -56,6 +62,31 @@ data class RestoredSession(
             return true
         }
         return normalizedSessionUrl == normalizeBackendUrl(currentBackendUrl)
+    }
+
+    /**
+     * Strictly verifies that [requestUrl] targets the exact scheme, host, port, and base path
+     * prefix (on segment boundaries) bound to this restored session so a bearer token can never
+     * be attached to a request rewritten for another backend.
+     */
+    fun matchesRequestUrl(requestUrl: HttpUrl): Boolean {
+        val normalizedSessionUrl = normalizeBackendUrl(backendUrl)
+        if (normalizedSessionUrl.isEmpty()) {
+            return false
+        }
+        val expectedBase = normalizedSessionUrl.toHttpUrlOrNull() ?: return false
+        if (!requestUrl.scheme.equals(expectedBase.scheme, ignoreCase = true)
+            || !requestUrl.host.equals(expectedBase.host, ignoreCase = true)
+            || requestUrl.port != expectedBase.port
+        ) {
+            return false
+        }
+        val baseSegments = expectedBase.encodedPathSegments.filter { it.isNotEmpty() }
+        val requestSegments = requestUrl.encodedPathSegments.filter { it.isNotEmpty() }
+        if (requestSegments.size < baseSegments.size) {
+            return false
+        }
+        return baseSegments.indices.all { idx -> requestSegments[idx] == baseSegments[idx] }
     }
 
     companion object {
@@ -172,6 +203,7 @@ class AuthStateManager private constructor(private val context: Context) {
     internal val appAuthRefreshLock = Any()
     internal val pendingUnsavedRefreshedAppAuth = AtomicReference<Pair<Long, AuthState>?>(null)
     private val sessionGeneration = AtomicLong(0L)
+    private val appAuthSessionId = AtomicLong(0L)
     private var lastObservedBackendUrl: String? = null
     private val currentAuthState: AtomicReference<AuthState?> = AtomicReference(null)
     @Volatile
@@ -200,6 +232,65 @@ class AuthStateManager private constructor(private val context: Context) {
 
     init {
         aead = initializeAead()
+    }
+
+    @get:AnyThread
+    val currentAppAuthSessionId: Long
+        get() = appAuthSessionId.get()
+
+    @AnyThread
+    internal fun retainPendingRefreshedAppAuth(expectedAppAuthSessionId: Long, state: AuthState) =
+        synchronized(stateLock) {
+            if (appAuthSessionId.get() == expectedAppAuthSessionId) {
+                pendingUnsavedRefreshedAppAuth.set(expectedAppAuthSessionId to state)
+            }
+        }
+
+    @AnyThread
+    internal fun clearPendingRefreshedAppAuthIfMatches(pair: Pair<Long, AuthState>) {
+        pendingUnsavedRefreshedAppAuth.compareAndSet(pair, null)
+    }
+
+    private fun writeFileAtomically(target: File, bytes: ByteArray): Boolean {
+        val parent = target.parentFile
+        val tempFile = File(parent ?: context.noBackupFilesDir, "${target.name}.tmp")
+        return try {
+            parent?.mkdirs()
+            FileOutputStream(tempFile).use { fos ->
+                fos.write(bytes)
+                fos.flush()
+                fos.fd.sync()
+            }
+            try {
+                Files.move(
+                    tempFile.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(
+                    tempFile.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING
+                )
+            }
+            true
+        } catch (e: Exception) {
+            deleteFileQuietly(tempFile)
+            Log.w(TAG, "Atomic file write failed for ${target.name}", e)
+            false
+        }
+    }
+
+    private fun deleteFileQuietly(file: File) {
+        try {
+            if (file.exists()) {
+                file.delete()
+            }
+        } catch (_: Exception) {
+            // Best-effort cleanup
+        }
     }
 
     private fun pendingAuthClearFile(): File = File(context.noBackupFilesDir, PENDING_AUTH_CLEAR_FILE_NAME)
@@ -303,14 +394,32 @@ class AuthStateManager private constructor(private val context: Context) {
         data object Failed : PersistedSessionReadResult
     }
 
+    private sealed interface RestoredSessionLoadResult {
+        data class Present(val session: RestoredSession) : RestoredSessionLoadResult
+        data object Absent : RestoredSessionLoadResult
+        data object Failed : RestoredSessionLoadResult
+    }
+
     @Serializable
     private data class InvalidatedRestoredSessionMarker(
         val tokenFingerprint: String,
         val backendUrl: String
     )
 
+    private sealed interface PendingInvalidationMarkerReadResult {
+        data class Present(val marker: InvalidatedRestoredSessionMarker) : PendingInvalidationMarkerReadResult
+        data object Absent : PendingInvalidationMarkerReadResult
+        data object Unreadable : PendingInvalidationMarkerReadResult
+    }
+
     private fun pendingRestoredInvalidationFile(): File =
         File(context.noBackupFilesDir, PENDING_RESTORED_INVALIDATION_FILE_NAME)
+
+    private fun pendingSecretRevocationsFallbackFile(): File =
+        File(context.noBackupFilesDir, PENDING_SECRET_REVOCATIONS_FALLBACK_FILE_NAME)
+
+    private fun pendingAuthRevocationsFallbackFile(): File =
+        File(context.noBackupFilesDir, PENDING_AUTH_REVOCATIONS_FALLBACK_FILE_NAME)
 
     private fun fingerprintToken(refreshToken: String): String {
         val digest = java.security.MessageDigest.getInstance("SHA-256")
@@ -318,27 +427,35 @@ class AuthStateManager private constructor(private val context: Context) {
         return Base64.encodeToString(digest, Base64.NO_WRAP)
     }
 
-    private fun writePendingRestoredInvalidationMarker(session: RestoredSession) {
-        if (session.refreshToken.isBlank()) return
-        runCatching {
-            val file = pendingRestoredInvalidationFile()
-            file.parentFile?.mkdirs()
-            val marker = InvalidatedRestoredSessionMarker(
-                tokenFingerprint = fingerprintToken(session.refreshToken),
-                backendUrl = RestoredSession.normalizeBackendUrl(session.backendUrl)
-            )
-            file.writeText(json.encodeToString(marker), Charsets.UTF_8)
-        }.onFailure { e ->
-            Log.w(TAG, "Failed to write pending restored session invalidation marker", e)
+    private fun writePendingRestoredInvalidationMarker(session: RestoredSession): Boolean {
+        if (session.refreshToken.isBlank()) return true
+        val marker = InvalidatedRestoredSessionMarker(
+            tokenFingerprint = fingerprintToken(session.refreshToken),
+            backendUrl = RestoredSession.normalizeBackendUrl(session.backendUrl)
+        )
+        val payloadBytes = runCatching {
+            json.encodeToString(marker).toByteArray(Charsets.UTF_8)
+        }.getOrElse { e ->
+            Log.w(TAG, "Failed to serialize pending restored session invalidation marker", e)
+            return false
         }
+        return writeFileAtomically(pendingRestoredInvalidationFile(), payloadBytes)
     }
 
-    private fun readPendingRestoredInvalidationMarker(): InvalidatedRestoredSessionMarker? {
+    private fun readPendingRestoredInvalidationMarker(): PendingInvalidationMarkerReadResult {
         val file = pendingRestoredInvalidationFile()
-        if (!file.exists()) return null
-        return runCatching {
-            json.decodeFromString<InvalidatedRestoredSessionMarker>(file.readText(Charsets.UTF_8))
-        }.getOrNull()
+        if (!file.exists()) return PendingInvalidationMarkerReadResult.Absent
+        return try {
+            val parsed = json.decodeFromString<InvalidatedRestoredSessionMarker>(file.readText(Charsets.UTF_8))
+            if (parsed.tokenFingerprint.isBlank()) {
+                PendingInvalidationMarkerReadResult.Unreadable
+            } else {
+                PendingInvalidationMarkerReadResult.Present(parsed)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Pending restored session invalidation marker exists but is unreadable", e)
+            PendingInvalidationMarkerReadResult.Unreadable
+        }
     }
 
     private fun deletePendingRestoredInvalidationMarker(): Boolean {
@@ -346,6 +463,109 @@ class AuthStateManager private constructor(private val context: Context) {
             val file = pendingRestoredInvalidationFile()
             !file.exists() || file.delete()
         }.getOrDefault(false)
+    }
+
+    private fun readFallbackSecretRevocationsLocked(): Pair<Boolean, List<PendingBackendRevocation>> {
+        val file = pendingSecretRevocationsFallbackFile()
+        if (!file.exists()) return true to emptyList()
+        val primitive = aead ?: return false to emptyList()
+        return try {
+            val decrypted = primitive.decrypt(file.readBytes(), null)
+            true to json.decodeFromString<List<PendingBackendRevocation>>(String(decrypted, Charsets.UTF_8))
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read encrypted fallback pending revocations", e)
+            false to emptyList()
+        }
+    }
+
+    private fun writeFallbackSecretRevocationsLocked(entries: List<PendingBackendRevocation>): Boolean {
+        val file = pendingSecretRevocationsFallbackFile()
+        if (entries.isEmpty()) {
+            return runCatching { !file.exists() || file.delete() }.getOrDefault(false)
+        }
+        val primitive = aead ?: return false
+        return try {
+            val serialized = json.encodeToString(entries).toByteArray(Charsets.UTF_8)
+            val encrypted = primitive.encrypt(serialized, null)
+            writeFileAtomically(file, encrypted)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to write encrypted fallback pending revocations", e)
+            false
+        }
+    }
+
+    private fun readFallbackAuthRevocationsLocked(): Pair<Boolean, List<PendingBackendRevocation>> {
+        val file = pendingAuthRevocationsFallbackFile()
+        if (!file.exists()) return true to emptyList()
+        return try {
+            val parsed = json.decodeFromString<List<PendingBackendRevocation>>(file.readText(Charsets.UTF_8))
+            true to parsed.map { it.copy(refreshToken = null, requiresAuth = true) }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to read fallback auth pending revocations", e)
+            false to emptyList()
+        }
+    }
+
+    private fun writeFallbackAuthRevocationsLocked(entries: List<PendingBackendRevocation>): Boolean {
+        val file = pendingAuthRevocationsFallbackFile()
+        val sanitized = entries
+            .filter { !it.credentialId.isNullOrBlank() && RestoredSession.normalizeBackendUrl(it.backendUrl).isNotEmpty() }
+            .map {
+                PendingBackendRevocation(
+                    credentialId = it.credentialId,
+                    refreshToken = null,
+                    backendUrl = RestoredSession.normalizeBackendUrl(it.backendUrl),
+                    accountSubject = it.accountSubject,
+                    requiresAuth = true
+                )
+            }
+            .distinct()
+        if (sanitized.isEmpty()) {
+            return runCatching { !file.exists() || file.delete() }.getOrDefault(false)
+        }
+        return runCatching {
+            writeFileAtomically(file, json.encodeToString(sanitized).toByteArray(Charsets.UTF_8))
+        }.getOrDefault(false)
+    }
+
+    private fun pendingSecretRecoveryMetadataFallbackFile(): File =
+        File(context.noBackupFilesDir, PENDING_SECRET_RECOVERY_METADATA_FALLBACK_FILE_NAME)
+
+    private fun readFallbackSecretRecoveryMetadataLocked(): List<PendingBackendRevocation> {
+        val file = pendingSecretRecoveryMetadataFallbackFile()
+        if (!file.exists()) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<PendingBackendRevocation>>(file.readText(Charsets.UTF_8))
+                .map { it.copy(refreshToken = null, requiresAuth = true) }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun writeFallbackSecretRecoveryMetadataLocked(entries: List<PendingBackendRevocation>): Boolean {
+        val file = pendingSecretRecoveryMetadataFallbackFile()
+        val sanitized = entries
+            .filter { !it.credentialId.isNullOrBlank() && RestoredSession.normalizeBackendUrl(it.backendUrl).isNotEmpty() }
+            .map {
+                PendingBackendRevocation(
+                    credentialId = it.credentialId,
+                    refreshToken = null,
+                    backendUrl = RestoredSession.normalizeBackendUrl(it.backendUrl),
+                    accountSubject = it.accountSubject,
+                    requiresAuth = true
+                )
+            }
+            .distinct()
+        if (sanitized.isEmpty()) {
+            return runCatching { !file.exists() || file.delete() }.getOrDefault(false)
+        }
+        return runCatching {
+            writeFileAtomically(file, json.encodeToString(sanitized).toByteArray(Charsets.UTF_8))
+        }.getOrDefault(false)
+    }
+
+    private fun clearFallbackRevocationFilesLocked() {
+        deleteFileQuietly(pendingSecretRevocationsFallbackFile())
+        deleteFileQuietly(pendingSecretRecoveryMetadataFallbackFile())
+        deleteFileQuietly(pendingAuthRevocationsFallbackFile())
     }
 
     /**
@@ -381,7 +601,7 @@ class AuthStateManager private constructor(private val context: Context) {
         }
         val hasRevocation = pendingRevocation != null
             && (!pendingRevocation.credentialId.isNullOrBlank() || !pendingRevocation.refreshToken.isNullOrBlank())
-        val updatedRevocations = if (hasRevocation) computeUpdatedPendingRevocations(pendingRevocation) else null
+        val updatedRevocations = if (hasRevocation) computeUpdatedPendingRevocations(listOf(pendingRevocation)) else null
         val revocationPayload = updatedRevocations?.let { serializeRevocationPayload(it) }
         // Do not erase the last durable copy of an adopted RestoredSession if we couldn't
         // serialize its issuer-side revocation payload into the same transaction.
@@ -401,11 +621,14 @@ class AuthStateManager private constructor(private val context: Context) {
         if (hasRevocation && updatedRevocations != null && revocationPayload != null) {
             pendingRevocationsCached = updatedRevocations
             unpersistedRevocations.clear()
+            clearFallbackRevocationFilesLocked()
             signalRevocationEnqueued()
         } else if (hasRevocation) {
             unpersistedRevocations.add(PendingRevocationQueueLogic.normalize(pendingRevocation))
             signalRevocationEnqueued()
         }
+        appAuthSessionId.incrementAndGet()
+        pendingUnsavedRefreshedAppAuth.set(null)
         currentAuthState.set(AuthState())
         authStateBackendUrlCached = null
         authStateBackendUrlLoaded = true
@@ -482,18 +705,37 @@ class AuthStateManager private constructor(private val context: Context) {
     }
 
     @AnyThread
+    fun hasPendingRevocationForBackend(backendUrl: String): Boolean = synchronized(stateLock) {
+        val normalized = RestoredSession.normalizeBackendUrl(backendUrl)
+        if (normalized.isEmpty()) return false
+        val persisted = loadPendingBackendRevocationsLocked()
+        if (persisted == null) {
+            // Fail closed when the revocation queue cannot be read so silent restore never races
+            // with an unreadable pending credential revocation for this backend.
+            return true
+        }
+        val allEntries = PendingRevocationQueueLogic.merge(persisted, unpersistedRevocations)
+        allEntries.any { it.backendUrl == normalized }
+    }
+
+    @AnyThread
     fun getPendingBackendRevocations(): List<PendingBackendRevocation> = synchronized(stateLock) {
         val persisted = loadPendingBackendRevocationsLocked()
         if (persisted == null) {
-            // Persisted read failed: do NOT cache an empty list or discard unpersisted entries;
-            // return any in-memory entries while preserving persisted storage for retry.
-            return unpersistedRevocations.toList()
+            // Persisted DataStore read failed: do NOT cache an empty list or discard unpersisted
+            // entries; still surface any readable fallback file entries alongside in-memory ones.
+            val fallbackSecrets = readFallbackSecretRevocationsLocked().second
+            val fallbackAuth = readFallbackAuthRevocationsLocked().second
+            return PendingRevocationQueueLogic.merge(fallbackAuth + fallbackSecrets, unpersistedRevocations)
         }
-        if (unpersistedRevocations.isNotEmpty()) {
+        val hasFallbackFiles = pendingSecretRevocationsFallbackFile().exists()
+            || pendingAuthRevocationsFallbackFile().exists()
+        if (unpersistedRevocations.isNotEmpty() || hasFallbackFiles) {
             val merged = PendingRevocationQueueLogic.merge(persisted, unpersistedRevocations)
             if (writePendingBackendRevocationsLocked(merged)) {
                 pendingRevocationsCached = merged
                 unpersistedRevocations.clear()
+                clearFallbackRevocationFilesLocked()
                 return merged
             }
             return merged
@@ -502,9 +744,54 @@ class AuthStateManager private constructor(private val context: Context) {
     }
 
     /**
+     * Persists a single revocation into the atomic no-backup fallback file when DataStore cannot
+     * be read or written. Returns `true` only if the revocation payload (including any secret
+     * refresh token, encrypted via Tink AEAD) was durably written to disk.
+     */
+    private fun persistToFallbackFileLocked(normalized: PendingBackendRevocation): Boolean {
+        return if (normalized.requiresAuth) {
+            val (readOk, existing) = readFallbackAuthRevocationsLocked()
+            if (!readOk) return false
+            val merged = PendingRevocationQueueLogic.merge(existing, listOf(normalized))
+            writeFallbackAuthRevocationsLocked(merged)
+        } else {
+            val (readOk, existing) = readFallbackSecretRevocationsLocked()
+            if (!readOk) return false
+            val merged = PendingRevocationQueueLogic.merge(existing, listOf(normalized))
+            val secretSaved = writeFallbackSecretRevocationsLocked(merged)
+            if (secretSaved) {
+                // Keep non-secret recovery metadata in a separate file promoted only on Keystore reset.
+                val recoveryMeta = PendingRevocationQueueLogic.extractRecoveryMetadata(merged)
+                writeFallbackSecretRecoveryMetadataLocked(recoveryMeta)
+            }
+            secretSaved
+        }
+    }
+
+    /**
+     * Keystore-independent durable fallback for credential-level recovery metadata (`credentialId`,
+     * `backendUrl`, `accountSubject`, NO refresh token) when both DataStore and Tink AEAD fail.
+     */
+    @AnyThread
+    fun enqueueRecoveryMetadataFallback(revocation: PendingBackendRevocation): Boolean = synchronized(stateLock) {
+        val metadata = PendingRevocationQueueLogic.extractRecoveryMetadata(listOf(revocation))
+        if (metadata.isEmpty()) return false
+        val (readOk, existing) = readFallbackAuthRevocationsLocked()
+        if (!readOk) return false
+        val merged = PendingRevocationQueueLogic.merge(existing, metadata)
+        val saved = writeFallbackAuthRevocationsLocked(merged)
+        if (saved) {
+            pendingRevocationsCached = null
+            signalRevocationEnqueued()
+        }
+        saved
+    }
+
+    /**
      * Enqueues issuer-side revocation work and signals background drain. If DataStore read or
-     * encryption/write fails, retains the entry in memory (without overwriting unread persisted
-     * storage) and returns `false` so callers know durable persistence has not yet succeeded.
+     * write fails, falls back to a Tink-encrypted atomic file in [Context.getNoBackupFilesDir].
+     * Returns `false` ONLY when neither DataStore nor the atomic fallback file could durably
+     * persist the revocation (retaining it in memory for in-process drain).
      */
     @AnyThread
     fun enqueuePendingBackendRevocation(revocation: PendingBackendRevocation): Boolean = synchronized(stateLock) {
@@ -513,15 +800,18 @@ class AuthStateManager private constructor(private val context: Context) {
         }
         val normalized = PendingRevocationQueueLogic.normalize(revocation)
         val persisted = loadPendingBackendRevocationsLocked()
-        if (persisted == null) {
-            unpersistedRevocations.add(normalized)
-            signalRevocationEnqueued()
-            return false
+        if (persisted != null) {
+            val merged = PendingRevocationQueueLogic.merge(persisted, unpersistedRevocations + normalized)
+            if (writePendingBackendRevocationsLocked(merged)) {
+                pendingRevocationsCached = merged
+                unpersistedRevocations.clear()
+                clearFallbackRevocationFilesLocked()
+                signalRevocationEnqueued()
+                return true
+            }
         }
-        val merged = PendingRevocationQueueLogic.merge(persisted, unpersistedRevocations + normalized)
-        if (writePendingBackendRevocationsLocked(merged)) {
-            pendingRevocationsCached = merged
-            unpersistedRevocations.clear()
+        if (persistToFallbackFileLocked(normalized)) {
+            pendingRevocationsCached = null
             signalRevocationEnqueued()
             return true
         }
@@ -536,6 +826,25 @@ class AuthStateManager private constructor(private val context: Context) {
             val normalized = PendingRevocationQueueLogic.normalize(revocation)
             unpersistedRevocations.remove(normalized)
             unpersistedRevocations.remove(revocation)
+            // Also prune any matching entry from atomic fallback files if present.
+            val (secretOk, fallbackSecrets) = readFallbackSecretRevocationsLocked()
+            if (secretOk && fallbackSecrets.isNotEmpty()) {
+                val prunedSecrets = fallbackSecrets.filterNot { it == revocation || it == normalized }
+                if (prunedSecrets.size != fallbackSecrets.size) {
+                    if (writeFallbackSecretRevocationsLocked(prunedSecrets)) {
+                        writeFallbackSecretRecoveryMetadataLocked(
+                            PendingRevocationQueueLogic.extractRecoveryMetadata(prunedSecrets)
+                        )
+                    }
+                }
+            }
+            val (authOk, fallbackAuth) = readFallbackAuthRevocationsLocked()
+            if (authOk && fallbackAuth.isNotEmpty()) {
+                val prunedAuth = fallbackAuth.filterNot { it == revocation || it == normalized }
+                if (prunedAuth.size != fallbackAuth.size) {
+                    writeFallbackAuthRevocationsLocked(prunedAuth)
+                }
+            }
             val persisted = loadPendingBackendRevocationsLocked() ?: return
             val updated = persisted.filterNot { it == revocation || it == normalized }
             if (updated.size == persisted.size) {
@@ -543,6 +852,7 @@ class AuthStateManager private constructor(private val context: Context) {
             }
             if (writePendingBackendRevocationsLocked(updated)) {
                 pendingRevocationsCached = updated
+                clearFallbackRevocationFilesLocked()
             }
         }
     }
@@ -554,9 +864,9 @@ class AuthStateManager private constructor(private val context: Context) {
     )
 
     /**
-     * Loads persisted pending revocations from DataStore (combining keystore-independent
-     * authenticated revocations with Tink-encrypted anonymous refresh-token revocations).
-     * Returns `null` if reading or decrypting existing encrypted entries failed so callers
+     * Loads persisted pending revocations from DataStore and any atomic fallback files (combining
+     * keystore-independent authenticated revocations with Tink-encrypted anonymous refresh-token
+     * revocations). Returns `null` if reading or decrypting existing entries failed so callers
      * never mistake a failed read for an empty queue.
      */
     private fun loadPendingBackendRevocationsLocked(): List<PendingBackendRevocation>? {
@@ -577,7 +887,14 @@ class AuthStateManager private constructor(private val context: Context) {
                 val decrypted = primitive.decrypt(Base64.decode(encryptedBase64, Base64.DEFAULT), null)
                 json.decodeFromString<List<PendingBackendRevocation>>(String(decrypted, Charsets.UTF_8))
             }
-            PendingRevocationQueueLogic.merge(authEntries, secretEntries)
+            val (fallbackSecretOk, fallbackSecrets) = readFallbackSecretRevocationsLocked()
+            if (!fallbackSecretOk) return null
+            val (fallbackAuthOk, fallbackAuth) = readFallbackAuthRevocationsLocked()
+            if (!fallbackAuthOk) return null
+            PendingRevocationQueueLogic.merge(
+                authEntries + fallbackAuth,
+                secretEntries + fallbackSecrets
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to read pending backend revocations; keeping cache unset for retry", e)
             return null
@@ -709,26 +1026,37 @@ class AuthStateManager private constructor(private val context: Context) {
         } catch (e: Exception) {
             Log.w(TAG, "Failed to delete stale AndroidKeyStore alias", e)
         }
+        val fallbackRecoveryMeta = readFallbackSecretRecoveryMetadataLocked()
+        deleteFileQuietly(pendingSecretRevocationsFallbackFile())
         try {
             runBlocking {
                 context.dataStore.edit { prefs ->
                     val hadEncryptedRevocations = prefs.contains(KEY_PENDING_BACKEND_REVOCATIONS_ENCRYPTED)
+                    val hadEncryptedRestoredSession = prefs.contains(KEY_RESTORED_SESSION_ENCRYPTED)
                     val existingAuth = prefs[KEY_PENDING_AUTH_REVOCATIONS_JSON]?.let { raw ->
                         runCatching { json.decodeFromString<List<PendingBackendRevocation>>(raw) }.getOrNull()
                     } ?: emptyList()
                     val recoveryMeta = prefs[KEY_PENDING_RECOVERY_METADATA_JSON]?.let { raw ->
                         runCatching { json.decodeFromString<List<PendingBackendRevocation>>(raw) }.getOrNull()
                     } ?: emptyList()
-                    if (recoveryMeta.isNotEmpty()) {
+                    val activeSessionMeta = prefs[KEY_ACTIVE_RESTORED_SESSION_METADATA_JSON]?.let { raw ->
+                        runCatching { json.decodeFromString<PendingBackendRevocation>(raw) }.getOrNull()
+                    }
+                    val allRecoveryMeta = buildList {
+                        addAll(recoveryMeta)
+                        addAll(fallbackRecoveryMeta)
+                        if (activeSessionMeta != null) add(activeSessionMeta)
+                    }
+                    if (allRecoveryMeta.isNotEmpty()) {
                         val promoted = PendingRevocationQueueLogic.promoteLostEncryptedEntries(
                             existingAuthEntries = existingAuth,
-                            recoveryMetadata = recoveryMeta
+                            recoveryMetadata = allRecoveryMeta
                         )
                         if (promoted.isNotEmpty()) {
                             prefs[KEY_PENDING_AUTH_REVOCATIONS_JSON] = json.encodeToString(promoted)
                         }
                     }
-                    if (hadEncryptedRevocations || recoveryMeta.isNotEmpty()) {
+                    if (hadEncryptedRevocations || hadEncryptedRestoredSession || allRecoveryMeta.isNotEmpty()) {
                         prefs.remove(KEY_PENDING_BACKEND_REVOCATIONS_ENCRYPTED)
                         prefs.remove(KEY_PENDING_RECOVERY_METADATA_JSON)
                         prefs[KEY_PENDING_RESTORE_CLEAR] = true
@@ -737,8 +1065,12 @@ class AuthStateManager private constructor(private val context: Context) {
                     prefs.remove(KEY_STATE_ENCRYPTED)
                     prefs.remove(KEY_STATE_BACKEND_URL)
                     prefs.remove(KEY_RESTORED_SESSION_ENCRYPTED)
+                    prefs.remove(KEY_ACTIVE_RESTORED_SESSION_METADATA_JSON)
                 }
             }
+            deleteFileQuietly(pendingSecretRecoveryMetadataFallbackFile())
+            appAuthSessionId.incrementAndGet()
+            pendingUnsavedRefreshedAppAuth.set(null)
             pendingRevocationsCached = null
             authStateBackendUrlCached = null
             authStateBackendUrlLoaded = true
@@ -796,8 +1128,21 @@ class AuthStateManager private constructor(private val context: Context) {
             }
             synchronized(stateLock) {
                 if (!restoredSessionLoaded) {
-                    currentRestoredSessionRef.set(readRestoredSession())
-                    restoredSessionLoaded = true
+                    when (val result = readRestoredSessionInternal()) {
+                        is RestoredSessionLoadResult.Present -> {
+                            currentRestoredSessionRef.set(result.session)
+                            restoredSessionLoaded = true
+                        }
+                        RestoredSessionLoadResult.Absent -> {
+                            currentRestoredSessionRef.set(null)
+                            restoredSessionLoaded = true
+                        }
+                        RestoredSessionLoadResult.Failed -> {
+                            // Do NOT cache null as signed-out on transient storage/read failure;
+                            // subsequent accesses must retry storage.
+                            return null
+                        }
+                    }
                 }
                 return currentRestoredSessionRef.get()
             }
@@ -826,9 +1171,56 @@ class AuthStateManager private constructor(private val context: Context) {
         }
         val normalizedBackendUrl = backendUrl?.let { RestoredSession.normalizeBackendUrl(it) }?.ifBlank { null }
             ?: if (state.isAuthorized) currentAuthStateBackendUrl else null
-        if (!writeState(state, backendUrl = normalizedBackendUrl, clearRestoredSession = state.isAuthorized)) {
+
+        var displacedUpdatedRevocations: List<PendingBackendRevocation>? = null
+        var displacedRevocationPayload: SerializedRevocationPayload? = null
+        var markPendingRestoreClear = false
+
+        if (state.isAuthorized) {
+            if (pendingRestoredInvalidationFile().exists() && !reconcilePendingRestoredInvalidationLocked()) {
+                throw IllegalStateException("Cannot overwrite invalidated RestoredSession until its revocation handoff completes")
+            }
+            when (val existingRestored = readPersistedRestoredSessionDirect()) {
+                is PersistedSessionReadResult.Present -> {
+                    val displacedRevocation = buildRestoredSessionRevocation(existingRestored.session)
+                    if (displacedRevocation != null) {
+                        val updated = computeUpdatedPendingRevocations(listOf(displacedRevocation))
+                        val payload = updated?.let { serializeRevocationPayload(it) }
+                            ?: throw IllegalStateException("Cannot replace RestoredSession without persisting its revocation")
+                        displacedUpdatedRevocations = updated
+                        displacedRevocationPayload = payload
+                        markPendingRestoreClear = true
+                    }
+                }
+                PersistedSessionReadResult.Failed -> {
+                    throw IllegalStateException("Cannot replace unreadable RestoredSession without preserving its revocation")
+                }
+                PersistedSessionReadResult.Absent -> Unit
+            }
+        }
+
+        if (!writeState(
+                state = state,
+                backendUrl = normalizedBackendUrl,
+                clearRestoredSession = state.isAuthorized,
+                revocationPayload = displacedRevocationPayload,
+                markPendingRestoreClear = markPendingRestoreClear
+            )
+        ) {
             throw IllegalStateException("Failed to persist AuthState securely")
         }
+
+        if (displacedUpdatedRevocations != null && displacedRevocationPayload != null) {
+            pendingRevocationsCached = displacedUpdatedRevocations
+            unpersistedRevocations.clear()
+            clearFallbackRevocationFilesLocked()
+            signalRevocationEnqueued()
+        }
+        if (markPendingRestoreClear) {
+            pendingRestoreClearCached = true
+        }
+        appAuthSessionId.incrementAndGet()
+        pendingUnsavedRefreshedAppAuth.set(null)
         currentAuthState.set(state)
         authStateBackendUrlCached = if (state.isAuthorized) normalizedBackendUrl else null
         authStateBackendUrlLoaded = true
@@ -842,31 +1234,29 @@ class AuthStateManager private constructor(private val context: Context) {
 
     /**
      * Atomically updates an active AppAuth [AuthState] (for example after a token refresh) only if
-     * no logout, competing login, restored sign-in, or backend switch changed [sessionGeneration]
-     * since [expectedGeneration] was captured. Preserves the session's original backend binding.
+     * the same installed AppAuth session identified by [expectedAppAuthSessionId] is still active
+     * (surviving backend URL changes that did not log out or replace the AppAuth session).
+     * Preserves the session's original backend binding.
      */
     @AnyThread
-    fun replaceIfGenerationMatches(expectedGeneration: Long, state: AuthState): Boolean = synchronized(stateLock) {
-        if (sessionGeneration.get() != expectedGeneration) {
-            Log.d(TAG, "Discarding stale AppAuth state update due to generation change")
-            return false
+    fun replaceIfAppAuthSessionMatches(expectedAppAuthSessionId: Long, state: AuthState): Boolean =
+        synchronized(stateLock) {
+            if (appAuthSessionId.get() != expectedAppAuthSessionId) {
+                Log.d(TAG, "Discarding stale AppAuth state update due to AppAuth session replacement or logout")
+                return false
+            }
+            if (!ensurePendingLocalClearFinishedLocked()) {
+                throw IllegalStateException("Cannot persist AuthState while pending local auth clear is incomplete")
+            }
+            val boundBackendUrl = if (state.isAuthorized) currentAuthStateBackendUrl else null
+            if (!writeState(state, backendUrl = boundBackendUrl, clearRestoredSession = false)) {
+                throw IllegalStateException("Failed to persist AuthState securely")
+            }
+            currentAuthState.set(state)
+            authStateBackendUrlCached = boundBackendUrl
+            authStateBackendUrlLoaded = true
+            true
         }
-        if (!ensurePendingLocalClearFinishedLocked()) {
-            throw IllegalStateException("Cannot persist AuthState while pending local auth clear is incomplete")
-        }
-        val boundBackendUrl = if (state.isAuthorized) currentAuthStateBackendUrl else null
-        if (!writeState(state, backendUrl = boundBackendUrl, clearRestoredSession = state.isAuthorized)) {
-            throw IllegalStateException("Failed to persist AuthState securely")
-        }
-        currentAuthState.set(state)
-        authStateBackendUrlCached = boundBackendUrl
-        authStateBackendUrlLoaded = true
-        if (state.isAuthorized) {
-            currentRestoredSessionRef.set(null)
-            restoredSessionLoaded = true
-        }
-        true
-    }
 
     @AnyThread
     fun update(state: AuthState): AuthState {
@@ -882,6 +1272,8 @@ class AuthStateManager private constructor(private val context: Context) {
             return false
         }
         sessionGeneration.incrementAndGet()
+        appAuthSessionId.incrementAndGet()
+        pendingUnsavedRefreshedAppAuth.set(null)
         currentRestoredSessionRef.set(session)
         restoredSessionLoaded = true
         currentAuthState.set(AuthState())
@@ -908,6 +1300,8 @@ class AuthStateManager private constructor(private val context: Context) {
                 return false
             }
             sessionGeneration.incrementAndGet()
+            appAuthSessionId.incrementAndGet()
+            pendingUnsavedRefreshedAppAuth.set(null)
             currentRestoredSessionRef.set(session)
             restoredSessionLoaded = true
             currentAuthState.set(AuthState())
@@ -991,6 +1385,24 @@ class AuthStateManager private constructor(private val context: Context) {
         ).newGeneration
     }
 
+    /**
+     * Clears local authentication state for an expired AppAuth session only if [appAuthSessionId]
+     * still equals [expectedAppAuthSessionId].
+     */
+    @AnyThread
+    fun clearAuthStateIfAppAuthSessionMatches(expectedAppAuthSessionId: Long): Long? = synchronized(stateLock) {
+        if (appAuthSessionId.get() != expectedAppAuthSessionId) {
+            Log.d(TAG, "Ignoring stale AppAuth session expiration due to session change")
+            return null
+        }
+        val expiredRevocation = readLocalSyncMarkerForExpiryRevocation()
+        clearAuthStateLocked(
+            markPendingRestoreClear = true,
+            pendingRevocation = expiredRevocation,
+            capturedRestoredSession = null
+        ).newGeneration
+    }
+
     private fun buildRestoredSessionRevocation(session: RestoredSession): PendingBackendRevocation? {
         if (session.credentialId.isNullOrBlank() && session.refreshToken.isBlank()) {
             return null
@@ -1007,26 +1419,67 @@ class AuthStateManager private constructor(private val context: Context) {
         )
     }
 
+    private fun buildActiveRestoredSessionRecoveryMetadata(session: RestoredSession): PendingBackendRevocation? {
+        val credId = session.credentialId?.takeIf { it.isNotBlank() } ?: return null
+        val normalizedUrl = RestoredSession.normalizeBackendUrl(session.backendUrl)
+        if (normalizedUrl.isEmpty()) return null
+        val subject = session.accountSubject.ifBlank {
+            RestoreCredentialManager.extractSubjectFromJwt(session.accessToken).orEmpty()
+        }
+        return PendingBackendRevocation(
+            credentialId = credId,
+            refreshToken = null,
+            backendUrl = normalizedUrl,
+            accountSubject = subject,
+            requiresAuth = true
+        )
+    }
+
     private fun clearAuthStateLocked(
         markPendingRestoreClear: Boolean,
         pendingRevocation: PendingBackendRevocation?,
         capturedRestoredSession: RestoredSession? = null
     ): LogoutClearResult {
-        val hasRevocation = pendingRevocation != null
-            && (!pendingRevocation.credentialId.isNullOrBlank() || !pendingRevocation.refreshToken.isNullOrBlank())
-        val updatedRevocations = if (hasRevocation) computeUpdatedPendingRevocations(pendingRevocation) else null
-        val revocationPayload = updatedRevocations?.let { serializeRevocationPayload(it) }
-        // Never erase the last durable copy of an adopted RestoredSession if reading or
-        // serializing the revocation queue failed; also preserve any previously backend-switched
-        // restored session ciphertext if its invalidation handoff has not yet completed.
-        val invalidationReconciled = if (capturedRestoredSession == null && pendingRestoredInvalidationFile().exists()) {
+        // 1. Reconcile any pending backend-switch invalidation marker BEFORE computing the
+        //    revocation payload so we never overwrite a revocation that reconciliation just queued.
+        val invalidationReconciled = if (pendingRestoredInvalidationFile().exists()) {
             reconcilePendingRestoredInvalidationLocked()
         } else {
             true
         }
-        val deferRestoredSessionDeletion = !invalidationReconciled || (capturedRestoredSession != null
-            && hasRevocation
-            && revocationPayload == null)
+
+        // 2. If no restored session was captured in memory (for example because a prior read
+        //    failed or logout took the non-restored branch), inspect persisted ciphertext directly
+        //    so sign-out can NEVER delete an unreadable RestoredSession without its revocation.
+        var effectiveRestoredSession = capturedRestoredSession
+        var directRestoredRevocation: PendingBackendRevocation? = null
+        var unreadablePersistedRestored = false
+        if (effectiveRestoredSession == null && invalidationReconciled) {
+            when (val directRead = readPersistedRestoredSessionDirect()) {
+                is PersistedSessionReadResult.Present -> {
+                    effectiveRestoredSession = directRead.session
+                    directRestoredRevocation = buildRestoredSessionRevocation(directRead.session)
+                }
+                PersistedSessionReadResult.Failed -> {
+                    unreadablePersistedRestored = true
+                }
+                PersistedSessionReadResult.Absent -> Unit
+            }
+        }
+
+        val revocationsToAdd = listOfNotNull(pendingRevocation, directRestoredRevocation)
+            .filter { !it.credentialId.isNullOrBlank() || !it.refreshToken.isNullOrBlank() }
+            .map { PendingRevocationQueueLogic.normalize(it) }
+            .distinct()
+        val hasRevocation = revocationsToAdd.isNotEmpty()
+        val updatedRevocations = if (hasRevocation) computeUpdatedPendingRevocations(revocationsToAdd) else null
+        val revocationPayload = updatedRevocations?.let { serializeRevocationPayload(it) }
+
+        // Never erase the last durable copy of an adopted or unreadable RestoredSession if
+        // reading/serializing the revocation queue failed or reconciliation hasn't completed.
+        val deferRestoredSessionDeletion = !invalidationReconciled
+            || unreadablePersistedRestored
+            || (effectiveRestoredSession != null && hasRevocation && revocationPayload == null)
         val persisted = clearPersistedAuthEntries(
             markPendingRestoreClear = markPendingRestoreClear || deferRestoredSessionDeletion,
             revocationPayload = revocationPayload,
@@ -1047,23 +1500,34 @@ class AuthStateManager private constructor(private val context: Context) {
         } else if (persisted && updatedRevocations != null && revocationPayload != null) {
             pendingRevocationsCached = updatedRevocations
             unpersistedRevocations.clear()
+            clearFallbackRevocationFilesLocked()
             signalRevocationEnqueued()
             true
         } else {
-            unpersistedRevocations.add(PendingRevocationQueueLogic.normalize(pendingRevocation))
+            var allFallbackSaved = true
+            for (rev in revocationsToAdd) {
+                if (!persistToFallbackFileLocked(rev)) {
+                    unpersistedRevocations.add(rev)
+                    allFallbackSaved = false
+                }
+            }
+            if (allFallbackSaved) {
+                pendingRevocationsCached = null
+            }
             signalRevocationEnqueued()
-            false
+            allFallbackSaved
         }
         val newGeneration = sessionGeneration.incrementAndGet()
+        appAuthSessionId.incrementAndGet()
         pendingUnsavedRefreshedAppAuth.set(null)
         currentAuthState.set(AuthState())
         authStateBackendUrlCached = null
         authStateBackendUrlLoaded = true
         currentRestoredSessionRef.set(null)
-        restoredSessionLoaded = true
+        restoredSessionLoaded = !deferRestoredSessionDeletion
         return LogoutClearResult(
             newGeneration = newGeneration,
-            clearedRestoredSession = capturedRestoredSession,
+            clearedRestoredSession = effectiveRestoredSession,
             revocationPersisted = revocationPersisted,
             localAuthClearedDurably = localAuthClearedDurably
         )
@@ -1091,13 +1555,16 @@ class AuthStateManager private constructor(private val context: Context) {
     }
 
     private fun computeUpdatedPendingRevocations(
-        addition: PendingBackendRevocation?
+        additions: Collection<PendingBackendRevocation>
     ): List<PendingBackendRevocation>? {
-        if (addition == null || (addition.credentialId.isNullOrBlank() && addition.refreshToken.isNullOrBlank())) {
+        val validAdditions = additions.filter {
+            !it.credentialId.isNullOrBlank() || !it.refreshToken.isNullOrBlank()
+        }
+        if (validAdditions.isEmpty()) {
             return null
         }
         val persisted = loadPendingBackendRevocationsLocked() ?: return null
-        return PendingRevocationQueueLogic.merge(persisted, unpersistedRevocations + addition)
+        return PendingRevocationQueueLogic.merge(persisted, unpersistedRevocations + validAdditions)
     }
 
     /**
@@ -1107,47 +1574,72 @@ class AuthStateManager private constructor(private val context: Context) {
      * Deduplicates repeated notifications for the same normalized backend URL so multiple observers
      * reacting to the same backend switch only advance [sessionGeneration] once.
      *
+     * Throws [IllegalStateException] if a mismatched persisted restored session cannot be durably
+     * invalidated (neither DataStore deletion nor atomic invalidation marker persistence succeeded).
+     *
      * @return true if an active restored session was cleared.
      */
     @AnyThread
     fun onBackendUrlChanged(newBackendUrl: String): Boolean = synchronized(stateLock) {
         val normalized = RestoredSession.normalizeBackendUrl(newBackendUrl)
         val isDuplicate = normalized.isNotEmpty() && lastObservedBackendUrl == normalized
+        val session = resolveRestoredSessionForBackendSwitchLocked()
+        val mismatchedSession = session?.takeUnless { it.matchesBackendUrl(newBackendUrl) }
+        if (mismatchedSession != null) {
+            // Perform durable invalidation BEFORE committing lastObservedBackendUrl so callers
+            // that abort saving the new backend URL on failure do not observe a broken state.
+            discardMismatchedRestoredSessionLocked(mismatchedSession)
+        }
         if (!isDuplicate) {
             if (normalized.isNotEmpty()) {
                 lastObservedBackendUrl = normalized
             }
             sessionGeneration.incrementAndGet()
-        }
-        val session = currentRestoredSession ?: return false
-        if (session.matchesBackendUrl(newBackendUrl)) {
-            return false
-        }
-        if (isDuplicate) {
+        } else if (mismatchedSession != null) {
             sessionGeneration.incrementAndGet()
         }
-        discardMismatchedRestoredSessionLocked(session)
-        true
+        mismatchedSession != null
     }
 
     @AnyThread
     fun clearRestoredSessionIfDifferentBackend(newBackendUrl: String): Boolean = synchronized(stateLock) {
         val normalized = RestoredSession.normalizeBackendUrl(newBackendUrl)
+        val session = resolveRestoredSessionForBackendSwitchLocked()
+        val mismatchedSession = session?.takeUnless { it.matchesBackendUrl(newBackendUrl) }
+        if (mismatchedSession != null) {
+            discardMismatchedRestoredSessionLocked(mismatchedSession)
+            sessionGeneration.incrementAndGet()
+        }
         if (lastObservedBackendUrl == null && normalized.isNotEmpty()) {
             lastObservedBackendUrl = normalized
         }
-        val session = currentRestoredSession ?: return false
-        if (session.matchesBackendUrl(newBackendUrl)) {
-            return false
+        mismatchedSession != null
+    }
+
+    private fun resolveRestoredSessionForBackendSwitchLocked(): RestoredSession? {
+        if (restoredSessionLoaded) {
+            return currentRestoredSessionRef.get()
         }
-        sessionGeneration.incrementAndGet()
-        discardMismatchedRestoredSessionLocked(session)
-        true
+        return when (val result = readRestoredSessionInternal()) {
+            is RestoredSessionLoadResult.Present -> {
+                currentRestoredSessionRef.set(result.session)
+                restoredSessionLoaded = true
+                result.session
+            }
+            RestoredSessionLoadResult.Absent -> {
+                currentRestoredSessionRef.set(null)
+                restoredSessionLoaded = true
+                null
+            }
+            RestoredSessionLoadResult.Failed -> {
+                throw IllegalStateException("Cannot switch backend while persisted RestoredSession is unreadable")
+            }
+        }
     }
 
     private fun discardMismatchedRestoredSessionLocked(session: RestoredSession) {
         val revocation = buildRestoredSessionRevocation(session)
-        val updatedRevocations = revocation?.let { computeUpdatedPendingRevocations(it) }
+        val updatedRevocations = revocation?.let { computeUpdatedPendingRevocations(listOf(it)) }
         val revocationPayload = updatedRevocations?.let { serializeRevocationPayload(it) }
         val canDeleteDurably = revocation == null || revocationPayload != null
         val persisted = if (canDeleteDurably) {
@@ -1158,17 +1650,26 @@ class AuthStateManager private constructor(private val context: Context) {
         if (persisted) {
             deletePendingRestoredInvalidationMarker()
         } else {
-            // Retain persisted ciphertext so its refresh token is not lost, while durably marking
-            // ONLY this specific session as invalidated so switching back to the previous backend
-            // or restarting cannot resurrect it (without affecting any later sign-in).
-            writePendingRestoredInvalidationMarker(session)
+            // Retain persisted ciphertext so its refresh token is not lost, while atomically
+            // marking ONLY this specific session as invalidated so switching back to the previous
+            // backend or restarting cannot resurrect it. Propagate failure if the marker itself
+            // cannot be written durably.
+            if (!writePendingRestoredInvalidationMarker(session)) {
+                throw IllegalStateException("Failed to durably persist restored session invalidation marker")
+            }
         }
         if (revocation != null) {
             if (persisted && updatedRevocations != null && revocationPayload != null) {
                 pendingRevocationsCached = updatedRevocations
                 unpersistedRevocations.clear()
+                clearFallbackRevocationFilesLocked()
             } else {
-                unpersistedRevocations.add(PendingRevocationQueueLogic.normalize(revocation))
+                val normalizedRev = PendingRevocationQueueLogic.normalize(revocation)
+                if (persistToFallbackFileLocked(normalizedRev)) {
+                    pendingRevocationsCached = null
+                } else {
+                    unpersistedRevocations.add(normalizedRev)
+                }
             }
             signalRevocationEnqueued()
         }
@@ -1181,25 +1682,34 @@ class AuthStateManager private constructor(private val context: Context) {
      * queue serialization failed, retries handing off that discarded session's revocation before
      * loading or overwriting `KEY_RESTORED_SESSION_ENCRYPTED`.
      *
-     * @return `true` if no unresolved matching invalidated session remains blocking a write.
+     * Treats an unreadable marker file conservatively: suppresses the persisted session and
+     * defers overwrite until the persisted ciphertext can be read, its refresh token queued for
+     * revocation, the ciphertext deleted, and the corrupted marker removed.
+     *
+     * @return `true` if no unresolved invalidated session remains blocking a write.
      */
     private fun reconcilePendingRestoredInvalidationLocked(): Boolean {
-        val marker = readPendingRestoredInvalidationMarker() ?: return true
+        val markerResult = readPendingRestoredInvalidationMarker()
+        val expectedFingerprint: String? = when (markerResult) {
+            PendingInvalidationMarkerReadResult.Absent -> return true
+            is PendingInvalidationMarkerReadResult.Present -> markerResult.marker.tokenFingerprint
+            PendingInvalidationMarkerReadResult.Unreadable -> null
+        }
         return when (val readResult = readPersistedRestoredSessionDirect()) {
             is PersistedSessionReadResult.Absent -> {
                 deletePendingRestoredInvalidationMarker()
-                true
             }
             is PersistedSessionReadResult.Failed -> false
             is PersistedSessionReadResult.Present -> {
                 val persistedSession = readResult.session
-                if (fingerprintToken(persistedSession.refreshToken) != marker.tokenFingerprint) {
+                if (expectedFingerprint != null
+                    && fingerprintToken(persistedSession.refreshToken) != expectedFingerprint
+                ) {
                     // Persisted session is a newer sign-in, not the discarded session.
                     deletePendingRestoredInvalidationMarker()
-                    true
                 } else {
                     val revocation = buildRestoredSessionRevocation(persistedSession)
-                    val updatedRevocations = revocation?.let { computeUpdatedPendingRevocations(it) }
+                    val updatedRevocations = revocation?.let { computeUpdatedPendingRevocations(listOf(it)) }
                     val revocationPayload = updatedRevocations?.let { serializeRevocationPayload(it) }
                     if (revocation != null && revocationPayload == null) {
                         return false
@@ -1211,6 +1721,7 @@ class AuthStateManager private constructor(private val context: Context) {
                     if (revocation != null && updatedRevocations != null && revocationPayload != null) {
                         pendingRevocationsCached = updatedRevocations
                         unpersistedRevocations.clear()
+                        clearFallbackRevocationFilesLocked()
                         signalRevocationEnqueued()
                     }
                     deletePendingRestoredInvalidationMarker()
@@ -1227,6 +1738,7 @@ class AuthStateManager private constructor(private val context: Context) {
                         applyRevocationPayload(prefs, revocationPayload)
                     }
                     prefs.remove(KEY_RESTORED_SESSION_ENCRYPTED)
+                    prefs.remove(KEY_ACTIVE_RESTORED_SESSION_METADATA_JSON)
                 }
             }
             true
@@ -1254,6 +1766,7 @@ class AuthStateManager private constructor(private val context: Context) {
                     prefs.remove(KEY_STATE_BACKEND_URL)
                     if (removeRestoredSession) {
                         prefs.remove(KEY_RESTORED_SESSION_ENCRYPTED)
+                        prefs.remove(KEY_ACTIVE_RESTORED_SESSION_METADATA_JSON)
                     }
                 }
             }
@@ -1291,7 +1804,13 @@ class AuthStateManager private constructor(private val context: Context) {
     }
 
     @AnyThread
-    private fun writeState(state: AuthState?, backendUrl: String?, clearRestoredSession: Boolean): Boolean {
+    private fun writeState(
+        state: AuthState?,
+        backendUrl: String?,
+        clearRestoredSession: Boolean,
+        revocationPayload: SerializedRevocationPayload? = null,
+        markPendingRestoreClear: Boolean = false
+    ): Boolean {
         val primitive = aead
         if (primitive == null) {
             Log.e(TAG, "Cannot persist AuthState: Tink AEAD unavailable")
@@ -1320,8 +1839,15 @@ class AuthStateManager private constructor(private val context: Context) {
                             prefs.remove(KEY_STATE_BACKEND_URL)
                         }
                     }
+                    if (revocationPayload != null) {
+                        applyRevocationPayload(prefs, revocationPayload)
+                    }
+                    if (markPendingRestoreClear) {
+                        prefs[KEY_PENDING_RESTORE_CLEAR] = true
+                    }
                     if (clearRestoredSession) {
                         prefs.remove(KEY_RESTORED_SESSION_ENCRYPTED)
+                        prefs.remove(KEY_ACTIVE_RESTORED_SESSION_METADATA_JSON)
                     }
                 }
             }
@@ -1351,32 +1877,39 @@ class AuthStateManager private constructor(private val context: Context) {
     }
 
     @AnyThread
-    private fun readRestoredSession(): RestoredSession? {
+    private fun readRestoredSessionInternal(): RestoredSessionLoadResult {
         if (pendingAuthClearFile().exists()) {
-            retryPendingLocalAuthClearIfNeeded()
-            return null
+            val cleared = retryPendingLocalAuthClearIfNeeded()
+            return if (cleared) RestoredSessionLoadResult.Absent else RestoredSessionLoadResult.Failed
         }
-        val invalidationMarker = readPendingRestoredInvalidationMarker()
+        val invalidationResult = readPendingRestoredInvalidationMarker()
+        if (invalidationResult is PendingInvalidationMarkerReadResult.Unreadable) {
+            // Never treat an unreadable invalidation marker as absent: suppress the session and
+            // attempt conservative reconciliation, retrying on subsequent accesses if incomplete.
+            val reconciled = reconcilePendingRestoredInvalidationLocked()
+            return if (reconciled) RestoredSessionLoadResult.Absent else RestoredSessionLoadResult.Failed
+        }
+        val invalidationMarker = (invalidationResult as? PendingInvalidationMarkerReadResult.Present)?.marker
         return when (val readResult = readPersistedRestoredSessionDirect()) {
             is PersistedSessionReadResult.Absent -> {
                 if (invalidationMarker != null) {
                     deletePendingRestoredInvalidationMarker()
                 }
-                null
+                RestoredSessionLoadResult.Absent
             }
-            is PersistedSessionReadResult.Failed -> null
+            is PersistedSessionReadResult.Failed -> RestoredSessionLoadResult.Failed
             is PersistedSessionReadResult.Present -> {
                 val session = readResult.session
                 if (invalidationMarker != null
                     && fingerprintToken(session.refreshToken) == invalidationMarker.tokenFingerprint
                 ) {
                     reconcilePendingRestoredInvalidationLocked()
-                    null
+                    RestoredSessionLoadResult.Absent
                 } else {
                     if (invalidationMarker != null) {
                         deletePendingRestoredInvalidationMarker()
                     }
-                    session
+                    RestoredSessionLoadResult.Present(session)
                 }
             }
         }
@@ -1398,11 +1931,18 @@ class AuthStateManager private constructor(private val context: Context) {
                 context.dataStore.edit { prefs ->
                     if (session == null) {
                         prefs.remove(KEY_RESTORED_SESSION_ENCRYPTED)
+                        prefs.remove(KEY_ACTIVE_RESTORED_SESSION_METADATA_JSON)
                     } else {
                         val serialized = json.encodeToString(session)
                         val encryptedBytes = primitive.encrypt(serialized.toByteArray(Charsets.UTF_8), null)
                         val encryptedBase64 = Base64.encodeToString(encryptedBytes, Base64.NO_WRAP)
                         prefs[KEY_RESTORED_SESSION_ENCRYPTED] = encryptedBase64
+                        val activeMeta = buildActiveRestoredSessionRecoveryMetadata(session)
+                        if (activeMeta != null) {
+                            prefs[KEY_ACTIVE_RESTORED_SESSION_METADATA_JSON] = json.encodeToString(activeMeta)
+                        } else {
+                            prefs.remove(KEY_ACTIVE_RESTORED_SESSION_METADATA_JSON)
+                        }
                         prefs.remove(KEY_STATE_ENCRYPTED)
                         prefs.remove(KEY_STATE_BACKEND_URL)
                     }
@@ -1423,6 +1963,10 @@ class AuthStateManager private constructor(private val context: Context) {
         private const val MASTER_KEY_URI = "android-keystore://$MASTER_KEY_ALIAS"
         private const val PENDING_AUTH_CLEAR_FILE_NAME = "pending_auth_clear.flag"
         private const val PENDING_RESTORED_INVALIDATION_FILE_NAME = "pending_restored_invalidation.json"
+        private const val PENDING_SECRET_REVOCATIONS_FALLBACK_FILE_NAME = "pending_revocations_fallback.enc"
+        private const val PENDING_SECRET_RECOVERY_METADATA_FALLBACK_FILE_NAME =
+            "pending_secret_recovery_metadata_fallback.json"
+        private const val PENDING_AUTH_REVOCATIONS_FALLBACK_FILE_NAME = "pending_auth_revocations_fallback.json"
 
         private val INSTANCE_REF = AtomicReference(WeakReference<AuthStateManager>(null))
 
@@ -1439,6 +1983,8 @@ class AuthStateManager private constructor(private val context: Context) {
         private val KEY_STATE_ENCRYPTED = stringPreferencesKey("state_encrypted")
         private val KEY_STATE_BACKEND_URL = stringPreferencesKey("state_backend_url")
         private val KEY_RESTORED_SESSION_ENCRYPTED = stringPreferencesKey("restored_session_encrypted")
+        private val KEY_ACTIVE_RESTORED_SESSION_METADATA_JSON =
+            stringPreferencesKey("active_restored_session_metadata_json")
         private val KEY_PENDING_RESTORE_CLEAR = booleanPreferencesKey("pending_restore_clear")
         private val KEY_PENDING_AUTH_TX_STATE = stringPreferencesKey("pending_auth_tx_state")
         private val KEY_PENDING_AUTH_TX_BACKEND_URL = stringPreferencesKey("pending_auth_tx_backend_url")

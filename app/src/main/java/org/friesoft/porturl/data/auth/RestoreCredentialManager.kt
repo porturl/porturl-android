@@ -445,6 +445,17 @@ class RestoreCredentialManager @Inject constructor(
                     return@withLock false
                 }
                 val normalizedBackendUrl = readCurrentNormalizedBackendUrlOrNull() ?: return@withLock false
+                if (authStateManager.hasPendingRevocationForBackend(normalizedBackendUrl)) {
+                    Log.i(TAG, "Pending revocation exists for backend $normalizedBackendUrl; flushing before silent sign-in")
+                    flushPendingBackendRevocations()
+                    if (isLogoutInProgress
+                        || authStateManager.currentSessionGeneration != startGeneration
+                        || authStateManager.hasPendingRevocationForBackend(normalizedBackendUrl)
+                    ) {
+                        Log.i(TAG, "Deferring silent restore sign-in while pending revocation for backend $normalizedBackendUrl remains unresolved")
+                        return@withLock false
+                    }
+                }
                 executeRestoreSignIn(normalizedBackendUrl, startGeneration)
             }
         }
@@ -520,31 +531,31 @@ class RestoreCredentialManager @Inject constructor(
     }
 
     private fun obtainFreshBoundAccessTokenCoordinated(
-        capturedGeneration: Long,
+        capturedAppAuthSessionId: Long,
         expectedBackendUrl: String,
         expectedAccountSubject: String
     ): String? = synchronized(authStateManager.appAuthRefreshLock) {
-        if (authStateManager.currentSessionGeneration != capturedGeneration) {
+        if (authStateManager.currentAppAuthSessionId != capturedAppAuthSessionId) {
             return@synchronized null
         }
         val pendingPair = authStateManager.pendingUnsavedRefreshedAppAuth.get()
-        val pendingForGeneration = if (pendingPair != null && pendingPair.first == capturedGeneration) {
+        val pendingForSession = if (pendingPair != null && pendingPair.first == capturedAppAuthSessionId) {
             pendingPair.second
         } else {
-            if (pendingPair != null) {
-                authStateManager.pendingUnsavedRefreshedAppAuth.compareAndSet(pendingPair, null)
+            if (pendingPair != null && pendingPair.first != authStateManager.currentAppAuthSessionId) {
+                authStateManager.clearPendingRefreshedAppAuthIfMatches(pendingPair)
             }
             null
         }
-        val baseState = if (pendingForGeneration != null) {
+        val baseState = if (pendingForSession != null) {
             val saved = runCatching {
-                authStateManager.replaceIfGenerationMatches(capturedGeneration, pendingForGeneration)
+                authStateManager.replaceIfAppAuthSessionMatches(capturedAppAuthSessionId, pendingForSession)
             }.getOrDefault(false)
             if (!saved) {
                 return@synchronized null
             }
-            authStateManager.pendingUnsavedRefreshedAppAuth.set(null)
-            pendingForGeneration
+            authStateManager.clearPendingRefreshedAppAuthIfMatches(pendingPair!!)
+            pendingForSession
         } else {
             authStateManager.current
         }
@@ -570,17 +581,16 @@ class RestoreCredentialManager @Inject constructor(
             try {
                 if (ex != null || accessToken.isNullOrBlank()) {
                     Log.w(TAG, "Coordinated AppAuth token refresh failed for bound revocation", ex)
-                } else if (authStateManager.currentSessionGeneration == capturedGeneration
+                } else if (authStateManager.currentAppAuthSessionId == capturedAppAuthSessionId
                     && authStateManager.currentAuthStateBackendUrl == expectedBackendUrl
                     && extractSubjectFromAuthState(workingCopy) == expectedAccountSubject
                 ) {
                     try {
-                        if (authStateManager.replaceIfGenerationMatches(capturedGeneration, workingCopy)) {
-                            authStateManager.pendingUnsavedRefreshedAppAuth.set(null)
+                        if (authStateManager.replaceIfAppAuthSessionMatches(capturedAppAuthSessionId, workingCopy)) {
                             freshToken = accessToken
                         }
                     } catch (persistEx: IllegalStateException) {
-                        authStateManager.pendingUnsavedRefreshedAppAuth.set(capturedGeneration to workingCopy)
+                        authStateManager.retainPendingRefreshedAppAuth(capturedAppAuthSessionId, workingCopy)
                         Log.w(TAG, "Failed to persist rotated AppAuth token during bound revocation", persistEx)
                     }
                 }
@@ -609,6 +619,7 @@ class RestoreCredentialManager @Inject constructor(
             return RevokeOutcome.RETRY_LATER
         }
         val capturedGeneration = authStateManager.currentSessionGeneration
+        val capturedAppAuthSessionId = authStateManager.currentAppAuthSessionId
         val capturedState = authStateManager.current
         val capturedBoundBackendUrl = authStateManager.currentAuthStateBackendUrl
         if (!capturedState.isAuthorized) {
@@ -631,12 +642,12 @@ class RestoreCredentialManager @Inject constructor(
             return RevokeOutcome.RETRY_LATER
         }
         val capturedAccessToken = obtainFreshBoundAccessTokenCoordinated(
-            capturedGeneration = capturedGeneration,
+            capturedAppAuthSessionId = capturedAppAuthSessionId,
             expectedBackendUrl = normalizedExpected,
             expectedAccountSubject = expectedAccountSubject
         ) ?: return RevokeOutcome.RETRY_LATER
         val postRefreshBackend = readCurrentNormalizedBackendUrlOrNull() ?: return RevokeOutcome.RETRY_LATER
-        if (authStateManager.currentSessionGeneration != capturedGeneration
+        if (authStateManager.currentAppAuthSessionId != capturedAppAuthSessionId
             || postRefreshBackend != normalizedExpected
             || authStateManager.currentAuthStateBackendUrl != normalizedExpected
         ) {
@@ -705,6 +716,11 @@ class RestoreCredentialManager @Inject constructor(
         return credential.authenticationResponseJson.takeIf { it.isNotBlank() }
     }
 
+    private data class UnadoptedSessionHandoff(
+        val pending: PendingBackendRevocation,
+        val durablyRecorded: Boolean
+    )
+
     private suspend fun verifyAssertionAndPersistSession(
         assertionJson: String,
         normalizedBackendUrl: String,
@@ -722,8 +738,8 @@ class RestoreCredentialManager @Inject constructor(
 
         // Protect the local commit-or-enqueue decision from cancellation (e.g. BackupAgent's
         // 15s deadline) before any suspending settings read can intervene, so the delivered
-        // session is guaranteed to be either committed or durably recorded for revocation.
-        val pendingUnadoptedRevocation: PendingBackendRevocation? = withContext(kotlinx.coroutines.NonCancellable) {
+        // session is guaranteed to be either committed or handed off for revocation.
+        val unadoptedHandoff: UnadoptedSessionHandoff? = withContext(kotlinx.coroutines.NonCancellable) {
             val currentBackendUrl = readCurrentNormalizedBackendUrlOrNull()
             if (currentBackendUrl != normalizedBackendUrl) {
                 Log.i(TAG, "Discarding stale restore sign-in because backend URL changed")
@@ -734,8 +750,8 @@ class RestoreCredentialManager @Inject constructor(
                     accountSubject = verifiedSubject,
                     requiresAuth = false
                 )
-                authStateManager.enqueuePendingBackendRevocation(pending)
-                return@withContext pending
+                val enqueued = authStateManager.enqueuePendingBackendRevocation(pending)
+                return@withContext UnadoptedSessionHandoff(pending = pending, durablyRecorded = enqueued)
             }
             val restoredSession = RestoredSession(
                 accessToken = sessionBody.accessToken,
@@ -754,8 +770,8 @@ class RestoreCredentialManager @Inject constructor(
                     accountSubject = verifiedSubject,
                     requiresAuth = false
                 )
-                authStateManager.enqueuePendingBackendRevocation(pending)
-                return@withContext pending
+                val enqueued = authStateManager.enqueuePendingBackendRevocation(pending)
+                return@withContext UnadoptedSessionHandoff(pending = pending, durablyRecorded = enqueued)
             }
             if (!sessionBody.credentialId.isNullOrBlank()) {
                 writeLocalMarker(
@@ -769,18 +785,50 @@ class RestoreCredentialManager @Inject constructor(
             null
         }
 
-        if (pendingUnadoptedRevocation != null) {
-            // Immediate network revocation remains cancellable; durable queue entry is already recorded.
-            val immediateOutcome = revokeOnBackend(
-                credentialId = pendingUnadoptedRevocation.credentialId,
-                refreshToken = pendingUnadoptedRevocation.refreshToken,
-                bearerToken = null,
-                issuingBackendUrl = pendingUnadoptedRevocation.backendUrl
-            )
-            if (immediateOutcome == RevokeOutcome.CONFIRMED) {
-                authStateManager.removePendingBackendRevocation(pendingUnadoptedRevocation)
+        if (unadoptedHandoff != null) {
+            if (unadoptedHandoff.durablyRecorded) {
+                // Durable queue entry (DataStore or Tink-encrypted fallback file) is already recorded;
+                // immediate network revocation remains cancellable.
+                val immediateOutcome = revokeOnBackend(
+                    credentialId = unadoptedHandoff.pending.credentialId,
+                    refreshToken = unadoptedHandoff.pending.refreshToken,
+                    bearerToken = null,
+                    issuingBackendUrl = unadoptedHandoff.pending.backendUrl
+                )
+                if (immediateOutcome == RevokeOutcome.CONFIRMED) {
+                    authStateManager.removePendingBackendRevocation(unadoptedHandoff.pending)
+                }
+                return false
             }
-            return false
+
+            // Incomplete handoff: durable token enqueue failed, so the refresh token exists only in
+            // memory. Require either a confirmed backend revocation or a durable recovery record
+            // containing the refresh token under NonCancellable before treating cleanup as settled.
+            return withContext(kotlinx.coroutines.NonCancellable) {
+                var durablyRecorded = authStateManager.enqueuePendingBackendRevocation(unadoptedHandoff.pending)
+                val immediateOutcome = revokeOnBackend(
+                    credentialId = unadoptedHandoff.pending.credentialId,
+                    refreshToken = unadoptedHandoff.pending.refreshToken,
+                    bearerToken = null,
+                    issuingBackendUrl = unadoptedHandoff.pending.backendUrl
+                )
+                if (immediateOutcome == RevokeOutcome.CONFIRMED) {
+                    authStateManager.removePendingBackendRevocation(unadoptedHandoff.pending)
+                    return@withContext false
+                }
+                if (!durablyRecorded) {
+                    durablyRecorded = authStateManager.enqueuePendingBackendRevocation(unadoptedHandoff.pending)
+                }
+                if (!durablyRecorded) {
+                    val metadataSaved = authStateManager.enqueueRecoveryMetadataFallback(unadoptedHandoff.pending)
+                    authStateManager.markPendingRestoreCredentialClear()
+                    Log.e(
+                        TAG,
+                        "Incomplete unadopted restored-session revocation handoff: immediate revoke unconfirmed and durable token enqueue failed (recoveryMetadataSaved=$metadataSaved)"
+                    )
+                }
+                false
+            }
         }
         Log.i(TAG, "Silent Restore Credential sign-in succeeded")
         return true
