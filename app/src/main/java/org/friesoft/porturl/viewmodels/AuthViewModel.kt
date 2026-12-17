@@ -150,6 +150,9 @@ class AuthViewModel @Inject constructor(
         selectedBackendUrl: String? = _selectedBackendUrl.value,
         exposeRestoredSession: Boolean = true
     ) {
+        if (restoreCredentialManager.isLogoutInProgress) {
+            return
+        }
         val snapshot = authStateManager.currentAppAuthSnapshot()
         _authState.value = snapshot.state
         _boundAppAuthBackendUrl.value = snapshot.boundBackendUrl
@@ -256,7 +259,7 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             var lastObservedNormalizedUrl: String? = null
             settingsRepository.backendUrl.collect { url ->
-                if (!demoModeManager.isDemoMode.value) {
+                if (!demoModeManager.isDemoMode.value && !restoreCredentialManager.isLogoutInProgress) {
                     _loginError.value = null
                     _selectedBackendUrl.value = url
                     val normalized = org.friesoft.porturl.data.auth.RestoredSession.normalizeBackendUrl(url)
@@ -317,7 +320,7 @@ class AuthViewModel @Inject constructor(
 
         viewModelScope.launch {
             sessionNotifier.sessionExpiredEvents.collect { event ->
-                if (demoModeManager.isDemoMode.value) return@collect
+                if (demoModeManager.isDemoMode.value || restoreCredentialManager.isLogoutInProgress) return@collect
                 if (event.expiredGeneration != authStateManager.currentSessionGeneration) {
                     Log.d("AuthViewModel", "Ignoring stale session expired event for generation ${event.expiredGeneration}")
                     return@collect
@@ -468,7 +471,7 @@ class AuthViewModel @Inject constructor(
         viewModelScope.launch {
             _isBackendUrlValid.value = true
             _loginError.value = null
-            if (demoModeManager.isDemoMode.value) return@launch
+            if (demoModeManager.isDemoMode.value || restoreCredentialManager.isLogoutInProgress) return@launch
             val currentUrl = runCatching { settingsRepository.backendUrl.first() }.getOrNull()
             if (!currentUrl.isNullOrBlank()) {
                 _selectedBackendUrl.value = currentUrl
@@ -621,6 +624,14 @@ class AuthViewModel @Inject constructor(
         authExchangeJob?.cancel()
         authExchangeJob = null
         val clearResult = authStateManager.clearAuthStateForLogout(markPendingRestoreClear = true)
+        if (!clearResult.localClearDurablyRecorded) {
+            Log.e(
+                "AuthViewModel",
+                "Aborting external logout cleanup: neither local auth clear nor durable pending-clear marker succeeded"
+            )
+            restoreCredentialManager.endLogout()
+            return
+        }
 
         viewModelScope.launch {
             try {
@@ -671,6 +682,12 @@ class AuthViewModel @Inject constructor(
                 }
                 checkBackendUrlValid()
             } finally {
+                _authState.value = AuthState()
+                _boundAppAuthBackendUrl.value = null
+                _hasRestoredSession.value = false
+                _isAdmin.value = false
+                _userRoles.value = emptyList()
+                _currentUser.value = null
                 restoreCredentialManager.endLogout()
                 viewModelScope.launch {
                     restoreCredentialManager.flushPendingBackendRevocations()

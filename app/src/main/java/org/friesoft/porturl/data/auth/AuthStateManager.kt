@@ -147,7 +147,8 @@ data class LogoutClearResult(
     val clearedAppAuthState: AuthState? = null,
     val clearedAppAuthBackendUrl: String? = null,
     val revocationPersisted: Boolean,
-    val localAuthClearedDurably: Boolean
+    val localAuthClearedDurably: Boolean,
+    val localClearDurablyRecorded: Boolean = localAuthClearedDurably
 )
 
 internal object PendingRevocationQueueLogic {
@@ -317,15 +318,14 @@ class AuthStateManager private constructor(private val context: Context) {
 
     private fun pendingAuthClearFile(): File = File(context.noBackupFilesDir, PENDING_AUTH_CLEAR_FILE_NAME)
 
-    private fun writePendingLocalAuthClearMarker() {
-        runCatching {
+    private fun writePendingLocalAuthClearMarker(): Boolean {
+        return runCatching {
             val file = pendingAuthClearFile()
             file.parentFile?.mkdirs()
-            if (!file.exists()) {
-                file.createNewFile()
-            }
-        }.onFailure { e ->
+            file.exists() || file.createNewFile()
+        }.getOrElse { e ->
             Log.w(TAG, "Failed to write pending local auth clear marker", e)
+            false
         }
     }
 
@@ -1474,7 +1474,8 @@ class AuthStateManager private constructor(private val context: Context) {
         clearAuthStateLocked(
             markPendingRestoreClear = markPendingRestoreClear,
             pendingRevocation = pendingRevocation,
-            capturedRestoredSession = activeRestored
+            capturedRestoredSession = activeRestored,
+            preserveInMemoryOnDurableFailure = true
         )
     }
 
@@ -1558,10 +1559,14 @@ class AuthStateManager private constructor(private val context: Context) {
     private fun clearAuthStateLocked(
         markPendingRestoreClear: Boolean,
         pendingRevocation: PendingBackendRevocation?,
-        capturedRestoredSession: RestoredSession? = null
+        capturedRestoredSession: RestoredSession? = null,
+        preserveInMemoryOnDurableFailure: Boolean = false
     ): LogoutClearResult {
         val capturedAppAuthSnapshot = currentAppAuthSnapshot()
-        val clearedAppAuthState = capturedAppAuthSnapshot.state.takeIf { it.isAuthorized }
+        val retainedAppAuthState = pendingUnsavedRefreshedAppAuth.get()
+            ?.takeIf { it.first == capturedAppAuthSnapshot.sessionId }
+            ?.second
+        val clearedAppAuthState = (retainedAppAuthState ?: capturedAppAuthSnapshot.state).takeIf { it.isAuthorized }
         val clearedAppAuthBackendUrl = capturedAppAuthSnapshot.boundBackendUrl.takeIf { clearedAppAuthState != null }
 
         // 1. Reconcile any pending backend-switch invalidation marker BEFORE computing the
@@ -1609,12 +1614,30 @@ class AuthStateManager private constructor(private val context: Context) {
             revocationPayload = revocationPayload,
             removeRestoredSession = !deferRestoredSessionDeletion
         )
-        val localAuthClearedDurably = if (!persisted || deferRestoredSessionDeletion) {
-            writePendingLocalAuthClearMarker()
-            false
+        val localAuthClearedDurably: Boolean
+        val localClearDurablyRecorded: Boolean
+        if (!persisted || deferRestoredSessionDeletion) {
+            val markerWritten = writePendingLocalAuthClearMarker()
+            localAuthClearedDurably = false
+            localClearDurablyRecorded = markerWritten
         } else {
             deletePendingRestoredInvalidationMarker()
-            deletePendingLocalAuthClearMarker()
+            localAuthClearedDurably = deletePendingLocalAuthClearMarker()
+            localClearDurablyRecorded = true
+        }
+        if (!localClearDurablyRecorded && preserveInMemoryOnDurableFailure) {
+            // Neither DataStore clear nor the durable pending-clear marker succeeded; aborting
+            // before mutating in-memory session state keeps local auth consistent so logout can
+            // be retried without splitting local persistence from remote/provider cleanup.
+            return LogoutClearResult(
+                newGeneration = sessionGeneration.get(),
+                clearedRestoredSession = effectiveRestoredSession,
+                clearedAppAuthState = clearedAppAuthState,
+                clearedAppAuthBackendUrl = clearedAppAuthBackendUrl,
+                revocationPersisted = false,
+                localAuthClearedDurably = false,
+                localClearDurablyRecorded = false
+            )
         }
         if (markPendingRestoreClear || !localAuthClearedDurably) {
             pendingRestoreClearToken.incrementAndGet()
@@ -1655,7 +1678,8 @@ class AuthStateManager private constructor(private val context: Context) {
             clearedAppAuthState = clearedAppAuthState,
             clearedAppAuthBackendUrl = clearedAppAuthBackendUrl,
             revocationPersisted = revocationPersisted,
-            localAuthClearedDurably = localAuthClearedDurably
+            localAuthClearedDurably = localAuthClearedDurably,
+            localClearDurablyRecorded = localClearDurablyRecorded
         )
     }
 

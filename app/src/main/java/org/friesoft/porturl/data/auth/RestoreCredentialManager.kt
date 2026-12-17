@@ -40,8 +40,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.friesoft.porturl.client.api.RestoreCredentialApi
 import org.friesoft.porturl.client.model.RestoreCredentialAuthenticationRequest
+import org.friesoft.porturl.client.model.RestoreCredentialOptionsResponse
 import org.friesoft.porturl.client.model.RestoreCredentialRegistrationRequest
 import org.friesoft.porturl.client.model.RestoreCredentialRevokeRequest
+import org.friesoft.porturl.client.model.RestoredSessionResponse
 import org.friesoft.porturl.data.repository.SettingsRepository
 import retrofit2.Response
 import retrofit2.http.Body
@@ -57,12 +59,24 @@ import javax.inject.Named
 import javax.inject.Singleton
 
 /**
- * Retrofit endpoint for restore-credential revocations pinned to an explicit issuing backend URL
- * on the unauthenticated no-redirect client, so [DynamicBaseUrlInterceptor] never rewrites the
- * destination, [AuthInterceptor] can never substitute a replacement session's bearer token, and
- * HTTP redirects cannot carry refresh tokens or bound bearers to another origin.
+ * Retrofit endpoints for restore-credential authentication and revocation pinned to an explicit
+ * issuing backend URL on the unauthenticated no-redirect client, so [DynamicBaseUrlInterceptor]
+ * never rewrites the destination, [AuthInterceptor] can never substitute a replacement session's
+ * bearer token, and HTTP redirects cannot carry assertions, refresh tokens, or bound bearers to
+ * another origin.
  */
 interface PinnedRestoreRevokeApi {
+    @POST
+    suspend fun getRestoreCredentialAuthenticationOptions(
+        @Url fullUrl: String
+    ): Response<RestoreCredentialOptionsResponse>
+
+    @POST
+    suspend fun verifyRestoreCredentialAuthentication(
+        @Url fullUrl: String,
+        @Body request: RestoreCredentialAuthenticationRequest
+    ): Response<RestoredSessionResponse>
+
     @POST
     suspend fun revokeRestoreCredential(
         @Url fullUrl: String,
@@ -787,7 +801,7 @@ class RestoreCredentialManager @Inject constructor(
         startGeneration: Long
     ): Boolean {
         return try {
-            val authenticationJson = fetchAuthenticationOptionsJson() ?: return false
+            val authenticationJson = fetchAuthenticationOptionsJson(normalizedBackendUrl) ?: return false
             val assertionJson = requestDeviceRestoreAssertion(authenticationJson) ?: return false
             verifyAssertionAndPersistSession(assertionJson, normalizedBackendUrl, startGeneration)
         } catch (e: CancellationException) {
@@ -807,8 +821,13 @@ class RestoreCredentialManager @Inject constructor(
         }
     }
 
-    private suspend fun fetchAuthenticationOptionsJson(): String? {
-        val optionsResponse = unauthenticatedApi.getRestoreCredentialAuthenticationOptions()
+    private suspend fun fetchAuthenticationOptionsJson(normalizedBackendUrl: String): String? {
+        val pinnedUrl = buildPinnedEndpointUrl(normalizedBackendUrl, AUTH_OPTIONS_ENDPOINT_PATH)
+        if (pinnedUrl == null) {
+            Log.w(TAG, "Skipping restore authentication options: invalid backend URL")
+            return null
+        }
+        val optionsResponse = pinnedRevokeApi.getRestoreCredentialAuthenticationOptions(pinnedUrl)
         if (!optionsResponse.isSuccessful) {
             Log.w(TAG, "Authentication options request failed: HTTP ${optionsResponse.code()}")
             return null
@@ -847,8 +866,14 @@ class RestoreCredentialManager @Inject constructor(
         normalizedBackendUrl: String,
         startGeneration: Long
     ): Boolean {
-        val verifyResponse = unauthenticatedApi.verifyRestoreCredentialAuthentication(
-            RestoreCredentialAuthenticationRequest(authenticationResponseJson = assertionJson)
+        val pinnedUrl = buildPinnedEndpointUrl(normalizedBackendUrl, AUTH_VERIFY_ENDPOINT_PATH)
+        if (pinnedUrl == null) {
+            Log.w(TAG, "Skipping restore assertion verification: invalid backend URL")
+            return false
+        }
+        val verifyResponse = pinnedRevokeApi.verifyRestoreCredentialAuthentication(
+            fullUrl = pinnedUrl,
+            request = RestoreCredentialAuthenticationRequest(authenticationResponseJson = assertionJson)
         )
         if (!verifyResponse.isSuccessful) {
             Log.w(TAG, "Restore credential verification rejected: HTTP ${verifyResponse.code()}")
@@ -896,16 +921,25 @@ class RestoreCredentialManager @Inject constructor(
             }
             if (!sessionBody.credentialId.isNullOrBlank()) {
                 val previousMarker = readLocalMarker()
-                if (previousMarker != null && previousMarker.credentialId != sessionBody.credentialId) {
+                val sameCredential = previousMarker != null
+                    && previousMarker.credentialId == sessionBody.credentialId
+                    && previousMarker.matches(normalizedBackendUrl, verifiedSubject)
+                val previousAccountedFor = if (previousMarker != null && !sameCredential) {
                     enqueueMarkerRevocationIfPresent(previousMarker)
+                } else {
+                    true
                 }
-                writeLocalMarker(
-                    LocalSyncMarker(
-                        credentialId = sessionBody.credentialId,
-                        backendUrl = normalizedBackendUrl,
-                        accountSubject = verifiedSubject
+                if (previousAccountedFor) {
+                    writeLocalMarker(
+                        LocalSyncMarker(
+                            credentialId = sessionBody.credentialId,
+                            backendUrl = normalizedBackendUrl,
+                            accountSubject = verifiedSubject
+                        )
                     )
-                )
+                } else {
+                    Log.w(TAG, "Retaining prior local sync marker: failed to durably enqueue its revocation")
+                }
             }
             null
         }
@@ -1173,6 +1207,8 @@ class RestoreCredentialManager @Inject constructor(
     companion object {
         private const val TAG = "RestoreCredentialMgr"
         internal const val MARKER_FILE_NAME = "restore_credential_sync.json"
+        internal const val AUTH_OPTIONS_ENDPOINT_PATH = "api/auth/restore-credential/authentication/options"
+        internal const val AUTH_VERIFY_ENDPOINT_PATH = "api/auth/restore-credential/authentication/verify"
         internal const val REVOKE_ENDPOINT_PATH = "api/auth/restore-credential/revoke"
         private const val INCOMPLETE_HANDOFF_REVOKE_TIMEOUT_MS = 5_000L
 
@@ -1209,18 +1245,21 @@ class RestoreCredentialManager @Inject constructor(
             return true
         }
 
-        internal fun buildPinnedRevokeUrl(backendUrl: String): String? {
+        internal fun buildPinnedEndpointUrl(backendUrl: String, endpointPath: String): String? {
             val trimmed = backendUrl.trim()
             if (trimmed.isEmpty() || trimmed.toHttpUrlOrNull() == null) {
                 return null
             }
-            val placeholder = "${DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL}$REVOKE_ENDPOINT_PATH".toHttpUrl()
+            val placeholder = "${DynamicBaseUrlInterceptor.PLACEHOLDER_BASE_URL}$endpointPath".toHttpUrl()
             val rewritten = DynamicBaseUrlInterceptor.rewriteUrl(placeholder, trimmed)
             if (rewritten.host == DynamicBaseUrlInterceptor.PLACEHOLDER_HOST) {
                 return null
             }
             return rewritten.toString()
         }
+
+        internal fun buildPinnedRevokeUrl(backendUrl: String): String? =
+            buildPinnedEndpointUrl(backendUrl, REVOKE_ENDPOINT_PATH)
 
         internal fun extractSubjectFromJwt(jwt: String?): String? {
             if (jwt.isNullOrBlank()) return null
