@@ -116,7 +116,7 @@ fun LoginScreen(
     }
 
     // This effect runs whenever authentication state changes.
-    // If the user becomes authorized (SSO or Demo Mode), it navigates them to the main app screen.
+    // If the user becomes authorized (via SSO, Restore Credentials, or Demo Mode), navigate to the main app screen.
     LaunchedEffect(isAuthenticated) {
         if (isAuthenticated) {
             navigator.navigate(Routes.AppList)

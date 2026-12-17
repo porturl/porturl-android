@@ -37,6 +37,7 @@ class SettingsRepository @Inject constructor(
 
     companion object {
         val BACKEND_URL_KEY = stringPreferencesKey("backend_url")
+        val STAGED_BACKEND_URL_KEY = stringPreferencesKey("staged_backend_url")
         val THEME_MODE_KEY = stringPreferencesKey("theme_mode")
         val COLOR_SOURCE_KEY = stringPreferencesKey("color_source")
         val PREDEFINED_COLOR_NAME_KEY = stringPreferencesKey("predefined_color_name")
@@ -63,6 +64,14 @@ class SettingsRepository @Inject constructor(
     val isBackendUrlConfigured: Flow<Boolean> = context.dataStore.data.map { preferences ->
         !preferences[BACKEND_URL_KEY].isNullOrBlank()
     }
+
+    /**
+     * Returns the explicitly persisted backend URL preference, or `null` when unset (distinguishing
+     * an absent preference from an explicitly saved [DEFAULT_BACKEND_URL]).
+     */
+    suspend fun getExplicitBackendUrl(): String? = context.dataStore.data.map { preferences ->
+        preferences[BACKEND_URL_KEY]
+    }.first()
 
     val vpnConfig: Flow<VpnConfig> = context.dataStore.data.map { preferences ->
         val provider = preferences[VPN_PROVIDER_KEY]?.let { raw ->
@@ -136,16 +145,46 @@ class SettingsRepository @Inject constructor(
     private val cachedBackendUrl = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
     /**
-     * Saves the provided backend URL to the DataStore.
+     * Saves the provided backend URL to DataStore. When [onStagedBeforeCommit] is supplied, uses
+     * a two-phase staged write:
+     * 1. Stages the candidate URL under [STAGED_BACKEND_URL_KEY] without modifying [BACKEND_URL_KEY]
+     *    or [cachedBackendUrl], so auth and routing observers never see an unaccepted URL and a
+     *    failed initial settings write cannot retire the active session.
+     * 2. Runs [onStagedBeforeCommit] (e.g. durable session invalidation). On rejection, leaves
+     *    [BACKEND_URL_KEY] (including unset state) and [cachedBackendUrl] untouched and removes the
+     *    staged key on a best-effort basis.
+     * 3. Atomically writes [BACKEND_URL_KEY], clears [STAGED_BACKEND_URL_KEY], and publishes
+     *    [cachedBackendUrl].
      *
      * @param backendUrl The new backend URL to save.
      */
-    suspend fun saveBackendUrl(backendUrl: String) {
+    suspend fun saveBackendUrl(
+        backendUrl: String,
+        onStagedBeforeCommit: (() -> Unit)? = null
+    ) {
         val normalized = backendUrl.trim()
-        cachedBackendUrl.set(normalized)
+        if (onStagedBeforeCommit != null) {
+            context.dataStore.edit { settings ->
+                settings[STAGED_BACKEND_URL_KEY] = normalized
+            }
+            try {
+                onStagedBeforeCommit.invoke()
+            } catch (e: Exception) {
+                try {
+                    context.dataStore.edit { settings ->
+                        settings.remove(STAGED_BACKEND_URL_KEY)
+                    }
+                } catch (_: Exception) {
+                    // Best-effort cleanup; STAGED_BACKEND_URL_KEY is never read as the active backend.
+                }
+                throw e
+            }
+        }
         context.dataStore.edit { settings ->
             settings[BACKEND_URL_KEY] = normalized
+            settings.remove(STAGED_BACKEND_URL_KEY)
         }
+        cachedBackendUrl.set(normalized)
     }
 
     suspend fun saveThemeMode(themeMode: ThemeMode) {

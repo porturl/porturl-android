@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.friesoft.porturl.AppLocaleManager
@@ -24,6 +25,8 @@ import org.friesoft.porturl.appLanguages
 import org.friesoft.porturl.client.model.Branding
 import org.friesoft.porturl.client.model.BrandingUpdateRequest
 import org.friesoft.porturl.client.model.IconCatalogEntry
+import org.friesoft.porturl.data.auth.AuthStateManager
+import org.friesoft.porturl.data.auth.RestoredSession
 import org.friesoft.porturl.data.demo.DemoBackendStore
 import org.friesoft.porturl.data.demo.DemoModeManager
 import org.friesoft.porturl.data.model.ColorSource
@@ -72,6 +75,7 @@ class SettingsViewModel @Inject constructor(
     private val vpnController: VpnController,
     private val demoModeManager: DemoModeManager,
     private val demoBackendStore: DemoBackendStore,
+    private val authStateManager: AuthStateManager,
     @param:javax.inject.Named("yaml_mapper") private val yamlMapper: com.fasterxml.jackson.databind.ObjectMapper,
     @param:ApplicationContext private val context: Context
 ) : ViewModel() {
@@ -398,8 +402,33 @@ class SettingsViewModel @Inject constructor(
             _validationState.value = ValidationState.LOADING
             // Attempt to validate the new URL
             if (configRepository.validateBackendUrl(url)) {
-                // If valid, save it to persistent storage
-                settingsRepository.saveBackendUrl(url)
+                val previousExplicitUrl = try {
+                    settingsRepository.getExplicitBackendUrl()
+                } catch (e: Exception) {
+                    android.util.Log.e("SettingsViewModel", "Failed to read current backend URL before switching", e)
+                    _validationState.value = ValidationState.ERROR
+                    userMessage.emit(context.getString(R.string.settingsviewmodel_error_could_not_connect_url))
+                    return@launch
+                }
+                val backendChanged = previousExplicitUrl == null
+                    || RestoredSession.normalizeBackendUrl(previousExplicitUrl) != RestoredSession.normalizeBackendUrl(url)
+                try {
+                    // Stage candidate URL under a separate key before retiring the previous session,
+                    // then commit BACKEND_URL_KEY and routing cache only after auth accepts it.
+                    settingsRepository.saveBackendUrl(
+                        backendUrl = url,
+                        onStagedBeforeCommit = if (backendChanged) {
+                            { authStateManager.onBackendUrlChanged(url) }
+                        } else {
+                            null
+                        }
+                    )
+                } catch (e: Exception) {
+                    android.util.Log.e("SettingsViewModel", "Failed to save backend URL or invalidate previous session", e)
+                    _validationState.value = ValidationState.ERROR
+                    userMessage.emit(context.getString(R.string.settingsviewmodel_error_could_not_connect_url))
+                    return@launch
+                }
                 _validationState.value = ValidationState.SUCCESS
                 loadBackendInfo()
                 connectivityMonitor.checkNow(allowAutoVpn = false, resetCooldown = true)
