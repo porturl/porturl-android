@@ -30,3 +30,12 @@ Example build command:
 - **Distributed Tracing:** Traces are automatically propagated to the backend using W3C Trace Context.
 - **Crash Reporting:** Uncaught exceptions and ANRs are sent to Grafana Cloud.
 - **Auto-Instrumentation:** Screen changes and OkHttp network calls are automatically instrumented.
+
+## Screenshots
+
+Automated Demo Mode screenshots across phone, 7" tablet, 10" tablet, foldable, and desktop form factors (`en-US` and `de-DE`) are generated in CI with `aglose/apksim` and committed directly to `main`:
+
+- Play Store screenshots (uploaded via Gradle Play Publisher): `app/src/main/play/listings/<locale>/graphics/`
+- Foldable & desktop screenshots: `docs/screenshots/<locale>/`
+
+See [`docs/screenshots/README.md`](docs/screenshots/README.md) for local generation commands, Play Console permissions, and Managed Publishing details.
