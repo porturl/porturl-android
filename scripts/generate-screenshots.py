@@ -90,10 +90,10 @@ DEVICE_TARGETS: dict[str, list[DeviceTarget]] = {
     "phone": [
         DeviceTarget(
             name="phone",
-            device_spec="1080x1920px@420dpi",
+            device_spec="1080x1920px@480dpi",
             width=1080,
             height=1920,
-            dpi=420,
+            dpi=480,
             output_subdir="phone-screenshots",
             is_play_listing=True,
             flow="standard",
@@ -138,30 +138,30 @@ DEVICE_TARGETS: dict[str, list[DeviceTarget]] = {
     "foldable": [
         DeviceTarget(
             name="foldable-1x1",
-            device_spec="1840x1840px@420dpi",
+            device_spec="1840x1840px@400dpi",
             width=1840,
             height=1840,
-            dpi=420,
+            dpi=400,
             output_subdir="foldable",
             is_play_listing=False,
             flow="foldable_1x1",
         ),
         DeviceTarget(
             name="foldable-4x3",
-            device_spec="2048x1536px@420dpi",
+            device_spec="2048x1536px@320dpi",
             width=2048,
             height=1536,
-            dpi=420,
+            dpi=320,
             output_subdir="foldable",
             is_play_listing=False,
             flow="foldable_4x3",
         ),
         DeviceTarget(
             name="foldable-10x16",
-            device_spec="1080x1728px@420dpi",
+            device_spec="1080x1728px@480dpi",
             width=1080,
             height=1728,
-            dpi=420,
+            dpi=480,
             output_subdir="foldable",
             is_play_listing=False,
             flow="foldable_10x16",
@@ -332,6 +332,15 @@ class ApksimClient:
         if check and reply.startswith("error:"):
             raise RuntimeError(f"apksim command failed ({command}): {reply}")
         return reply
+
+    def quit(self) -> None:
+        """Send quit and ignore immediate EOF/disconnect as apksim exits."""
+        try:
+            self.writer.write("quit\n")
+            self.writer.flush()
+            self.reader.readline()
+        except OSError:
+            pass
 
     def settle(self, max_ms: int = 15000, quiet_ms: int = 800) -> str:
         reply = self.send(f"settle {max_ms} {quiet_ms}", check=False)
@@ -634,7 +643,7 @@ def run_target(
             client = ApksimClient(port, token, timeout=60.0)
             client.send("animscale 0")
             run_flow(client, strings, target, out_dir, workdir, optimize)
-            client.send("quit", check=False)
+            client.quit()
         except Exception:
             logs = subprocess.run(
                 ["docker", "logs", container_id],
