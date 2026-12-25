@@ -547,13 +547,14 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: write
+      pull-requests: write
 
     steps:
       - name: Checkout main branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Download APK
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -600,6 +601,8 @@ jobs:
           retention-days: 14
 
       - name: Commit and push updated screenshots to main
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
         run: |
           if [ -z "$(git status --porcelain app/src/main/play/listings docs/screenshots)" ]; then
             echo "✅ Screenshots unchanged — nothing to commit."
@@ -611,16 +614,50 @@ jobs:
           git add app/src/main/play/listings docs/screenshots
           git commit -m "chore(screenshots): update automated app screenshots [skip ci]"
 
+          RULESET_REJECTED=false
           for attempt in 1 2 3; do
-            if git push origin HEAD:main; then
+            PUSH_ERR=$(mktemp)
+            if git push origin HEAD:main 2>"$PUSH_ERR"; then
+              cat "$PUSH_ERR"
+              rm -f "$PUSH_ERR"
               echo "✅ Pushed updated screenshots to main."
               exit 0
             fi
+            cat "$PUSH_ERR" >&2
+            if grep -qE "GH013|GH006|rule violations" "$PUSH_ERR"; then
+              rm -f "$PUSH_ERR"
+              RULESET_REJECTED=true
+              echo "⚠️ Direct push to main blocked by repository ruleset; falling back to PR."
+              break
+            fi
+            rm -f "$PUSH_ERR"
             echo "⚠️ Push failed (attempt $attempt); rebasing on origin/main..."
             git pull --rebase origin main
           done
-          echo "❌ Failed to push screenshots after 3 attempts."
-          exit 1
+
+          if [ "$RULESET_REJECTED" != "true" ]; then
+            echo "❌ Failed to push screenshots after 3 attempts."
+            exit 1
+          fi
+
+          PR_BRANCH="chore/automated-screenshots"
+          # Remove [skip ci] so required status checks run on the PR.
+          git commit --amend -m "chore(screenshots): update automated app screenshots"
+          git push --force origin "HEAD:refs/heads/${PR_BRANCH}"
+
+          PR_NUMBER=$(gh pr list --repo "${{ github.repository }}" --head "$PR_BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -z "$PR_NUMBER" ]; then
+            PR_URL=$(gh pr create --repo "${{ github.repository }}" \
+              --base main \
+              --head "$PR_BRANCH" \
+              --title "chore(screenshots): update automated app screenshots" \
+              --body "Automated Demo Mode screenshot update generated from \`${{ needs.build.outputs.commitSha }}\` by \`aglose/apksim\`.")
+            echo "Opened PR: $PR_URL"
+            PR_NUMBER=$(basename "$PR_URL")
+          else
+            echo "Updated existing PR #$PR_NUMBER"
+          fi
+          gh pr merge "$PR_NUMBER" --repo "${{ github.repository }}" --auto --squash --delete-branch || true
 
   # =================================================================
   #           📢 5. NOTIFICATION & CLEANUP
