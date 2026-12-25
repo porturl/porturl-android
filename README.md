@@ -35,7 +35,11 @@ Example build command:
 
 Automated Demo Mode screenshots across phone, 7" tablet, 10" tablet, foldable, and desktop form factors (`en-US` and `de-DE`) are generated in CI with `aglose/apksim` and committed directly to `main`:
 
-- Play Store screenshots (uploaded via Gradle Play Publisher): `app/src/main/play/listings/<locale>/graphics/`
-- Foldable & desktop screenshots: `docs/screenshots/<locale>/`
+- **Phone & Tablet (Google Play Store / GPP):** [`app/src/main/play/listings/en-US/graphics/`](app/src/main/play/listings/en-US/graphics/) (`phone-screenshots/`, `tablet-screenshots/`, `large-tablet-screenshots/`)
+- **Foldable & Desktop:** [`docs/screenshots/en-US/`](docs/screenshots/en-US/) (`foldable/`, `desktop/`)
 
-See [`docs/screenshots/README.md`](docs/screenshots/README.md) for local generation commands, Play Console permissions, and Managed Publishing details.
+| Phone (Dashboard) | Phone (Add App) | Desktop (Dashboard) |
+| :---: | :---: | :---: |
+| ![Phone Dashboard Light](app/src/main/play/listings/en-US/graphics/phone-screenshots/01-dashboard-light.png) | ![Phone Add Application](app/src/main/play/listings/en-US/graphics/phone-screenshots/04-add-application.png) | ![Desktop Dashboard Light](docs/screenshots/en-US/desktop/01-dashboard-light.png) |
+
+See the full gallery (all 5 form factors + `en-US`/`de-DE` notes, local commands, and Play Console setup) in [`docs/screenshots/README.md`](docs/screenshots/README.md).
