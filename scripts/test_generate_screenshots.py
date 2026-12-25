@@ -134,6 +134,28 @@ class GenerateScreenshotsTests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_composite_system_bars_light_and_dark(self) -> None:
+        from PIL import Image
+
+        for is_dark, bg in ((False, (245, 246, 250)), (True, (18, 20, 26))):
+            with self.subTest(is_dark=is_dark), tempfile.TemporaryDirectory() as tmp:
+                path = pathlib.Path(tmp) / "screen.png"
+                Image.new("RGB", (1080, 1920), bg).save(path, format="PNG")
+                gs.composite_system_bars(path, dpi=400, is_dark=is_dark, show_cellular=True)
+
+                self.assertEqual(gs.read_png_dimensions(path), (1080, 1920))
+                with Image.open(path) as img:
+                    rgb = img.convert("RGB")
+                    # Top 24 dp (60 px at 400dpi) should contain drawn status bar pixels
+                    top_band = list(rgb.crop((0, 0, 1080, 60)).getdata())
+                    self.assertTrue(any(px != bg for px in top_band), "status bar pixels not drawn")
+                    # Bottom 24 dp should contain drawn gesture navigation pill
+                    bot_band = list(rgb.crop((0, 1860, 1080, 1920)).getdata())
+                    self.assertTrue(any(px != bg for px in bot_band), "navigation pill pixels not drawn")
+                    # Middle area must stay untouched
+                    mid_band = list(rgb.crop((0, 200, 1080, 1700)).getdata())
+                    self.assertTrue(all(px == bg for px in mid_band), "middle pixels should be unchanged")
+
 
 if __name__ == "__main__":
     unittest.main()

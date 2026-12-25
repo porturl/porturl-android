@@ -55,11 +55,12 @@ REQUIRED_STRING_KEYS = (
     "settings_description",
     "back_description",
     "toggle_layout_description",
+    "add_application_description",
+    "app_detail_add_title",
+    "app_detail_name_label",
     "manage_users_title",
     "select_user_hint",
     "color_source_predefined",
-    "palette_ocean",
-    "palette_forest",
     "app_list_title",
 )
 
@@ -84,19 +85,21 @@ class DeviceTarget:
     output_subdir: str
     is_play_listing: bool
     flow: str
+    show_cellular: bool = False
 
 
 DEVICE_TARGETS: dict[str, list[DeviceTarget]] = {
     "phone": [
         DeviceTarget(
             name="phone",
-            device_spec="1080x1920px@480dpi",
+            device_spec="1080x1920px@400dpi",
             width=1080,
             height=1920,
-            dpi=480,
+            dpi=400,
             output_subdir="phone-screenshots",
             is_play_listing=True,
             flow="standard",
+            show_cellular=True,
         )
     ],
     "tablet-7in": [
@@ -109,6 +112,7 @@ DEVICE_TARGETS: dict[str, list[DeviceTarget]] = {
             output_subdir="tablet-screenshots",
             is_play_listing=True,
             flow="standard",
+            show_cellular=False,
         )
     ],
     "tablet-10in": [
@@ -121,6 +125,7 @@ DEVICE_TARGETS: dict[str, list[DeviceTarget]] = {
             output_subdir="large-tablet-screenshots",
             is_play_listing=True,
             flow="standard",
+            show_cellular=False,
         )
     ],
     "desktop": [
@@ -133,6 +138,7 @@ DEVICE_TARGETS: dict[str, list[DeviceTarget]] = {
             output_subdir="desktop",
             is_play_listing=False,
             flow="standard",
+            show_cellular=False,
         )
     ],
     "foldable": [
@@ -145,6 +151,7 @@ DEVICE_TARGETS: dict[str, list[DeviceTarget]] = {
             output_subdir="foldable",
             is_play_listing=False,
             flow="foldable_1x1",
+            show_cellular=True,
         ),
         DeviceTarget(
             name="foldable-4x3",
@@ -155,6 +162,7 @@ DEVICE_TARGETS: dict[str, list[DeviceTarget]] = {
             output_subdir="foldable",
             is_play_listing=False,
             flow="foldable_4x3",
+            show_cellular=True,
         ),
         DeviceTarget(
             name="foldable-10x16",
@@ -165,6 +173,7 @@ DEVICE_TARGETS: dict[str, list[DeviceTarget]] = {
             output_subdir="foldable",
             is_play_listing=False,
             flow="foldable_10x16",
+            show_cellular=True,
         ),
     ],
 }
@@ -253,6 +262,165 @@ def optimize_png(path: pathlib.Path) -> None:
         [oxipng, "-o", "2", "--strip", "safe", "--quiet", str(path)],
         check=True,
     )
+
+
+def _load_status_font(size_px: int):
+    from PIL import ImageFont
+
+    candidates = (
+        "/usr/share/fonts/truetype/roboto/Roboto-Medium.ttf",
+        "/usr/share/fonts/truetype/roboto/Roboto-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Medium.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    )
+    for font_path in candidates:
+        if pathlib.Path(font_path).is_file():
+            return ImageFont.truetype(font_path, size_px)
+    return ImageFont.load_default()
+
+
+def composite_system_bars(
+    path: pathlib.Path,
+    dpi: int,
+    is_dark: bool,
+    show_cellular: bool = True,
+    clock_text: str = "10:00",
+) -> None:
+    """Overlay crisp Android status bar (24 dp) and gesture pill (24 dp) onto a PNG screenshot."""
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError as exc:
+        raise RuntimeError(
+            "Pillow (python3-pil) is required to composite Android system bars; "
+            "install it or pass --no-system-bars."
+        ) from exc
+
+    scale = dpi / 160.0
+    ss = 2  # 2x supersampling for clean anti-aliased icons and arcs
+
+    with Image.open(path) as src:
+        base = src.convert("RGBA")
+
+    w, h = base.size
+    icon_color = (255, 255, 255, 240) if is_dark else (26, 26, 26, 235)
+    pill_color = (255, 255, 255, 217) if is_dark else (0, 0, 0, 190)
+
+    def dp(v: float) -> float:
+        return v * scale * ss
+
+    overlay = Image.new("RGBA", (w * ss, h * ss), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    # Top status bar (24 dp height)
+    bar_h = dp(24.0)
+    bar_cy = bar_h / 2.0
+
+    # Clock at 16 dp from left edge
+    font = _load_status_font(max(1, round(dp(12.5))))
+    bbox = draw.textbbox((0, 0), clock_text, font=font)
+    text_h = bbox[3] - bbox[1]
+    draw.text(
+        (dp(16.0), bar_cy - text_h / 2.0 - bbox[1]),
+        clock_text,
+        fill=icon_color,
+        font=font,
+    )
+
+    # Right-aligned icons starting at w - 16 dp
+    cursor_right = w * ss - dp(16.0)
+
+    # Battery icon (vertical pill: 9x13 dp body + centered 4x1.5 dp nub -> clean horizontal 22x11 dp)
+    batt_nub_w = dp(2.0)
+    batt_nub_h = dp(4.5)
+    batt_w = dp(20.0)
+    batt_h = dp(10.5)
+    batt_left = cursor_right - batt_nub_w - batt_w
+    batt_top = bar_cy - batt_h / 2.0
+    stroke = max(1, round(dp(1.1)))
+    draw.rounded_rectangle(
+        [batt_left, batt_top, batt_left + batt_w, batt_top + batt_h],
+        radius=dp(2.3),
+        outline=icon_color,
+        width=stroke,
+    )
+    pad = dp(2.0)
+    draw.rounded_rectangle(
+        [batt_left + pad, batt_top + pad, batt_left + batt_w - pad, batt_top + batt_h - pad],
+        radius=dp(1.0),
+        fill=icon_color,
+    )
+    draw.rounded_rectangle(
+        [
+            batt_left + batt_w + dp(0.6),
+            bar_cy - batt_nub_h / 2.0,
+            batt_left + batt_w + batt_nub_w,
+            bar_cy + batt_nub_h / 2.0,
+        ],
+        radius=dp(0.6),
+        fill=icon_color,
+    )
+    cursor_right = batt_left - dp(7.0)
+
+    # Cellular signal bars (optional, 4 ascending bars)
+    if show_cellular:
+        sig_w = dp(12.0)
+        sig_h = dp(10.5)
+        sig_left = cursor_right - sig_w
+        sig_bottom = bar_cy + sig_h / 2.0
+        bar_w = dp(2.2)
+        gap = (sig_w - 4 * bar_w) / 3.0
+        heights = (0.32, 0.54, 0.77, 1.0)
+        for i, frac in enumerate(heights):
+            x0 = sig_left + i * (bar_w + gap)
+            y0 = sig_bottom - sig_h * frac
+            draw.rounded_rectangle(
+                [x0, y0, x0 + bar_w, sig_bottom],
+                radius=dp(0.5),
+                fill=icon_color,
+            )
+        cursor_right = sig_left - dp(7.0)
+
+    # Wi-Fi fan (15 x 11 dp: two arcs + bottom dot)
+    wifi_w = dp(15.0)
+    wifi_cx = cursor_right - wifi_w / 2.0
+    wifi_cy = bar_cy + dp(4.8)
+    dot_r = dp(2.4)
+    draw.pieslice(
+        [wifi_cx - dot_r, wifi_cy - dot_r, wifi_cx + dot_r, wifi_cy + dot_r],
+        start=225,
+        end=315,
+        fill=icon_color,
+    )
+    arc_stroke = max(1, round(dp(1.6)))
+    for radius in (dp(5.4), dp(8.8)):
+        draw.arc(
+            [wifi_cx - radius, wifi_cy - radius, wifi_cx + radius, wifi_cy + radius],
+            start=225,
+            end=315,
+            fill=icon_color,
+            width=arc_stroke,
+        )
+
+    # Bottom gesture navigation bar pill (108 x 4 dp centered in bottom 24 dp)
+    pill_w = dp(108.0)
+    pill_h = dp(4.0)
+    nav_cy = h * ss - dp(12.0)
+    draw.rounded_rectangle(
+        [
+            (w * ss - pill_w) / 2.0,
+            nav_cy - pill_h / 2.0,
+            (w * ss + pill_w) / 2.0,
+            nav_cy + pill_h / 2.0,
+        ],
+        radius=pill_h / 2.0,
+        fill=pill_color,
+    )
+
+    # Downsample overlay and alpha-composite onto base screenshot
+    overlay_small = overlay.resize((w, h), resample=Image.Resampling.LANCZOS)
+    composited = Image.alpha_composite(base, overlay_small)
+    composited.convert("RGB").save(path, format="PNG")
 
 
 def find_free_port() -> int:
@@ -402,20 +570,32 @@ class ApksimClient:
                 return True
         return False
 
-    def scroll_and_tap(self, value: str, width: int, height: int, max_swipes: int = 8) -> None:
+    def scroll_until_visible(self, value: str, width: int, height: int, max_swipes: int = 8) -> None:
         cx = width // 2
         y_start = int(height * 0.72)
         y_end = int(height * 0.28)
         for attempt in range(max_swipes + 1):
             if self.has_text(value, visible=True):
-                self.tap_text(value, wait_ms=0)
                 return
             if attempt < max_swipes:
                 self.send(f"drag {cx} {y_start} {cx} {y_end} 350")
                 self.settle(max_ms=10000, quiet_ms=400)
         raise RuntimeError(f"Could not find {value!r} after {max_swipes} scrolls")
 
-    def capture(self, container_name: str, dest_path: pathlib.Path, workdir: pathlib.Path, target: DeviceTarget, optimize: bool) -> None:
+    def scroll_and_tap(self, value: str, width: int, height: int, max_swipes: int = 8) -> None:
+        self.scroll_until_visible(value, width, height, max_swipes=max_swipes)
+        self.tap_text(value, wait_ms=0)
+
+    def capture(
+        self,
+        container_name: str,
+        dest_path: pathlib.Path,
+        workdir: pathlib.Path,
+        target: DeviceTarget,
+        optimize: bool,
+        is_dark: bool,
+        draw_bars: bool,
+    ) -> None:
         out_dir = workdir / "out"
         out_dir.mkdir(parents=True, exist_ok=True)
         container_path = f"/work/out/{container_name}"
@@ -426,6 +606,14 @@ class ApksimClient:
         dest_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(host_src, dest_path)
         verify_png(dest_path, target.width, target.height)
+        if draw_bars:
+            composite_system_bars(
+                dest_path,
+                dpi=target.dpi,
+                is_dark=is_dark,
+                show_cellular=target.show_cellular,
+            )
+            verify_png(dest_path, target.width, target.height)
         if optimize:
             optimize_png(dest_path)
             verify_png(dest_path, target.width, target.height)
@@ -433,13 +621,31 @@ class ApksimClient:
         print(f"    saved {dest_path.relative_to(REPO_ROOT)} ({target.width}x{target.height}, {size_kb:.1f} KiB)")
 
 
-def enter_demo_mode(client: ApksimClient, strings: dict[str, str]) -> None:
+def wait_for_login(client: ApksimClient, strings: dict[str, str]) -> None:
     client.wait_text(strings["login_try_demo_button"], timeout_ms=30000, dismiss_permissions=True)
-    client.settle(max_ms=10000, quiet_ms=500)
+    client.settle(max_ms=10000, quiet_ms=600)
+
+
+def enter_demo_mode(client: ApksimClient, strings: dict[str, str]) -> None:
     client.tap_text(strings["login_try_demo_button"], wait_ms=5000)
     client.wait_text(strings["demo_banner_label"], timeout_ms=20000, dismiss_permissions=False)
     # Give Coil SVG icons time to decode in Demo Mode.
     client.settle(max_ms=15000, quiet_ms=1000)
+
+
+def open_add_application(client: ApksimClient, strings: dict[str, str]) -> None:
+    client.tap_text(strings["add_application_description"], wait_ms=10000)
+    client.wait_text(strings["app_detail_add_title"], timeout_ms=10000)
+    client.settle(max_ms=12000, quiet_ms=700)
+    client.tap_text(strings["app_detail_name_label"], wait_ms=10000)
+    client.send("type Portainer")
+    client.settle(max_ms=12000, quiet_ms=900)
+
+
+def close_modal(client: ApksimClient, strings: dict[str, str]) -> None:
+    client.tap_text("Close", wait_ms=10000)
+    client.wait_text(strings["demo_banner_label"], timeout_ms=10000)
+    client.settle(max_ms=10000, quiet_ms=600)
 
 
 def open_drawer_item(client: ApksimClient, strings: dict[str, str], item_label: str) -> None:
@@ -447,21 +653,6 @@ def open_drawer_item(client: ApksimClient, strings: dict[str, str], item_label: 
     client.settle(max_ms=10000, quiet_ms=500)
     client.tap_text(item_label, wait_ms=10000)
     client.settle(max_ms=12000, quiet_ms=700)
-
-
-def select_predefined_palette(
-    client: ApksimClient,
-    strings: dict[str, str],
-    palette_label: str,
-    width: int,
-    height: int,
-    tap_source_first: bool,
-) -> None:
-    if tap_source_first:
-        client.scroll_and_tap(strings["color_source_predefined"], width, height, max_swipes=8)
-        client.settle(max_ms=10000, quiet_ms=500)
-    client.scroll_and_tap(palette_label, width, height, max_swipes=8)
-    client.settle(max_ms=10000, quiet_ms=600)
 
 
 def select_first_demo_user_if_needed(client: ApksimClient, strings: dict[str, str]) -> None:
@@ -480,104 +671,92 @@ def run_flow(
     out_dir: pathlib.Path,
     workdir: pathlib.Path,
     optimize: bool,
+    draw_bars: bool,
 ) -> None:
-    def snap(filename: str) -> None:
-        client.capture(f"{target.name}-{filename}", out_dir / filename, workdir, target, optimize)
+    def snap(filename: str, *, is_dark: bool) -> None:
+        client.capture(
+            f"{target.name}-{filename}",
+            out_dir / filename,
+            workdir,
+            target,
+            optimize,
+            is_dark=is_dark,
+            draw_bars=draw_bars,
+        )
 
-    enter_demo_mode(client, strings)
+    wait_for_login(client, strings)
 
     if target.flow == "standard":
-        # 1. Light, Indigo default, Grid
-        snap("01-dashboard-light.png")
+        # 7. Login screen (Light)
+        snap("07-login.png", is_dark=False)
 
-        # 2. Dark, Indigo default, Grid
+        # 1. Dashboard Grid (Light)
+        enter_demo_mode(client, strings)
+        snap("01-dashboard-light.png", is_dark=False)
+
+        # 4. Add Application modal/screen (Light, with icon suggestions for "Portainer")
+        open_add_application(client, strings)
+        snap("04-add-application.png", is_dark=False)
+        close_modal(client, strings)
+
+        # 2. Dashboard Grid (Dark)
         client.send("appearance dark")
         client.settle(max_ms=12000, quiet_ms=700)
-        snap("02-dashboard-dark.png")
+        snap("02-dashboard-dark.png", is_dark=True)
 
-        # 3. Settings screen in Dark + Ocean predefined palette
+        # 3. Dashboard List view (Dark)
+        client.tap_text(strings["toggle_layout_description"], wait_ms=10000)
+        client.settle(max_ms=12000, quiet_ms=700)
+        snap("03-dashboard-list.png", is_dark=True)
+
+        # 6. Settings (Dark) — scroll to show Appearance & Color section cleanly
         open_drawer_item(client, strings, strings["settings_description"])
-        select_predefined_palette(
-            client,
-            strings,
-            strings["palette_ocean"],
-            target.width,
-            target.height,
-            tap_source_first=True,
-        )
-        snap("05-settings-theme.png")
+        client.scroll_until_visible(strings["color_source_predefined"], target.width, target.height, max_swipes=8)
+        if target.name == "phone":
+            cx = target.width // 2
+            client.send(f"drag {cx} {int(target.height * 0.62)} {cx} {int(target.height * 0.44)} 300")
+            client.settle(max_ms=10000, quiet_ms=500)
+        snap("06-settings.png", is_dark=True)
 
-        # 4. Back to Dashboard -> List layout (Dark + Ocean)
+        # 5. Manage Users (Light, Admin persona)
         client.tap_text(strings["back_description"], wait_ms=10000)
         client.wait_text(strings["demo_banner_label"], timeout_ms=10000)
-        client.settle(max_ms=12000, quiet_ms=700)
-        client.tap_text(strings["toggle_layout_description"], wait_ms=10000)
-        client.settle(max_ms=12000, quiet_ms=700)
-        snap("03-dashboard-list-ocean.png")
-
-        # 5. Back to Grid -> Light -> Forest palette
-        client.tap_text(strings["toggle_layout_description"], wait_ms=10000)
-        client.settle(max_ms=10000, quiet_ms=500)
+        client.settle(max_ms=10000, quiet_ms=600)
         client.send("appearance light")
         client.settle(max_ms=12000, quiet_ms=700)
-        open_drawer_item(client, strings, strings["settings_description"])
-        select_predefined_palette(
-            client,
-            strings,
-            strings["palette_forest"],
-            target.width,
-            target.height,
-            tap_source_first=False,
-        )
-        client.tap_text(strings["back_description"], wait_ms=10000)
-        client.wait_text(strings["demo_banner_label"], timeout_ms=10000)
-        client.settle(max_ms=12000, quiet_ms=800)
-        snap("04-dashboard-forest-light.png")
-
-        # 6. Admin Manage Users (Light)
         open_drawer_item(client, strings, strings["manage_users_title"])
         select_first_demo_user_if_needed(client, strings)
-        snap("06-users-admin.png")
+        snap("05-users-admin.png", is_dark=False)
         return
 
     if target.flow == "foldable_1x1":
-        snap("01-unfolded-1x1-dashboard-light.png")
-        client.send("appearance dark")
-        client.settle(max_ms=12000, quiet_ms=700)
-        snap("02-unfolded-1x1-dashboard-dark.png")
+        enter_demo_mode(client, strings)
+        snap("01-unfolded-1x1-dashboard-light.png", is_dark=False)
+        open_add_application(client, strings)
+        snap("02-unfolded-1x1-add-application.png", is_dark=False)
         return
 
     if target.flow == "foldable_4x3":
+        enter_demo_mode(client, strings)
         client.send("appearance dark")
         client.settle(max_ms=12000, quiet_ms=700)
-        open_drawer_item(client, strings, strings["settings_description"])
-        select_predefined_palette(
-            client,
-            strings,
-            strings["palette_ocean"],
-            target.width,
-            target.height,
-            tap_source_first=True,
-        )
-        client.tap_text(strings["back_description"], wait_ms=10000)
-        client.wait_text(strings["demo_banner_label"], timeout_ms=10000)
-        client.settle(max_ms=12000, quiet_ms=800)
-        snap("03-unfolded-4x3-dashboard-dark-ocean.png")
+        snap("03-unfolded-4x3-dashboard-dark.png", is_dark=True)
 
         client.send("appearance light")
         client.settle(max_ms=12000, quiet_ms=700)
         open_drawer_item(client, strings, strings["manage_users_title"])
         select_first_demo_user_if_needed(client, strings)
-        snap("04-unfolded-4x3-users-light.png")
+        snap("04-unfolded-4x3-users-light.png", is_dark=False)
         return
 
     if target.flow == "foldable_10x16":
-        snap("05-folded-10x16-dashboard-light.png")
+        snap("06-folded-10x16-login.png", is_dark=False)
+        enter_demo_mode(client, strings)
         client.send("appearance dark")
         client.settle(max_ms=12000, quiet_ms=700)
         client.tap_text(strings["toggle_layout_description"], wait_ms=10000)
         client.settle(max_ms=12000, quiet_ms=700)
-        snap("06-folded-10x16-dashboard-dark-list.png")
+        snap("05-folded-10x16-dashboard-list.png", is_dark=True)
         return
 
     raise ValueError(f"Unknown flow: {target.flow}")
@@ -589,6 +768,7 @@ def run_target(
     locale: str,
     target: DeviceTarget,
     optimize: bool,
+    draw_bars: bool,
     repo_root: pathlib.Path = REPO_ROOT,
 ) -> None:
     print(f"==> [{locale}] {target.name} ({target.device_spec})")
@@ -642,7 +822,7 @@ def run_target(
         try:
             client = ApksimClient(port, token, timeout=60.0)
             client.send("animscale 0")
-            run_flow(client, strings, target, out_dir, workdir, optimize)
+            run_flow(client, strings, target, out_dir, workdir, optimize, draw_bars)
             client.quit()
         except Exception:
             logs = subprocess.run(
@@ -730,6 +910,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--no-optimize", action="store_true", help="Skip oxipng optimization")
     parser.add_argument(
+        "--no-system-bars",
+        action="store_true",
+        help="Do not composite Android status bar and gesture navigation bar onto screenshots",
+    )
+    parser.add_argument(
         "--validate-only",
         action="store_true",
         help="Validate strings.xml and existing screenshot directories without launching Docker",
@@ -751,12 +936,32 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: docker is required to run aglose/apksim", file=sys.stderr)
         return 2
 
+    draw_bars = not args.no_system_bars
+    if draw_bars:
+        try:
+            import PIL  # noqa: F401
+        except ImportError:
+            print(
+                "ERROR: Pillow (python3-pil) is required to composite system bars; "
+                "install it or pass --no-system-bars.",
+                file=sys.stderr,
+            )
+            return 2
+
     apk_path = args.apk.resolve()
     jobs: list[tuple[str, DeviceTarget]] = []
+    dirs_to_clean: set[pathlib.Path] = set()
     for locale in locales:
         for profile in profiles:
             for target in DEVICE_TARGETS[profile]:
                 jobs.append((locale, target))
+                dirs_to_clean.add(output_dir_for(REPO_ROOT, locale, target))
+
+    # Remove stale PNGs once per output directory before launching parallel workers.
+    for out_dir in sorted(dirs_to_clean):
+        if out_dir.is_dir():
+            for stale in out_dir.glob("*.png"):
+                stale.unlink()
 
     optimize = not args.no_optimize
     if optimize and not shutil.which("oxipng"):
@@ -765,7 +970,7 @@ def main(argv: list[str] | None = None) -> int:
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {
-            pool.submit(run_target, apk_path, args.image, locale, target, optimize): (locale, target.name)
+            pool.submit(run_target, apk_path, args.image, locale, target, optimize, draw_bars): (locale, target.name)
             for locale, target in jobs
         }
         failures: list[tuple[str, str, Exception]] = []
