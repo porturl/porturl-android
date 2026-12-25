@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.7.0](https://github.com/porturl/porturl-android/compare/v0.6.0...v0.7.0) (2026-12-25)
+
+
+### Features
+
+* **ci:** add system bars and expand app screens in automated screenshots ([#136](https://github.com/porturl/porturl-android/issues/136)) ([f707e1a](https://github.com/porturl/porturl-android/commit/f707e1a75fc68540b846499637d97779afbf2313))
+* **ci:** automate Demo Mode screenshots with apksim and migrate to Gradle Play Publisher ([#133](https://github.com/porturl/porturl-android/issues/133)) ([67ad5bb](https://github.com/porturl/porturl-android/commit/67ad5bbf758f3cf8aa6a2aef44a3a863630bc10e))
+* configure Android cloud backup rules and Credential Manager Restore Credentials ([#121](https://github.com/porturl/porturl-android/issues/121)) ([ca48ba3](https://github.com/porturl/porturl-android/commit/ca48ba3ec61b61c62c6bb0e744e8a564191fcacd))
+* require user email and add resend password email action ([#124](https://github.com/porturl/porturl-android/issues/124)) ([0aadc9f](https://github.com/porturl/porturl-android/commit/0aadc9f56412782811f46871e87584f233abfdd3))
+
+
+### Bug Fixes
+
+* **ci:** push automated screenshots with RELEASE_TOKEN and PR fallback ([#135](https://github.com/porturl/porturl-android/issues/135)) ([4a24286](https://github.com/porturl/porturl-android/commit/4a24286bb514a6511f93a90b0dc5fc29b8fdb791))
+* **ci:** use exact dp densities and handle socket close on apksim quit ([#134](https://github.com/porturl/porturl-android/issues/134)) ([870ceeb](https://github.com/porturl/porturl-android/commit/870ceebbae4b9f0cfa382c6533cecfb328d1d72e))
+* **deps:** update dependency androidx.core:core-ktx to v1.20.0 ([#129](https://github.com/porturl/porturl-android/issues/129)) ([62501cb](https://github.com/porturl/porturl-android/commit/62501cba63d1a4d9248e6a105301fef2d72cb8b2))
+* **deps:** update jackson monorepo to v2.23.1 ([#128](https://github.com/porturl/porturl-android/issues/128)) ([7884e03](https://github.com/porturl/porturl-android/commit/7884e033884fbac3150d2b0e5af26dbe472044ae))
+
 ## [0.6.0](https://github.com/porturl/porturl-android/compare/v0.5.0...v0.6.0) (2026-12-10)
 
 
