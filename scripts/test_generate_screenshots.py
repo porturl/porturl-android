@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import pathlib
+import socket
 import struct
 import sys
 import tempfile
@@ -56,6 +57,9 @@ class GenerateScreenshotsTests(unittest.TestCase):
             with self.subTest(target=target.name):
                 ratio = Fraction(target.width, target.height)
                 self.assertEqual(ratio, expected_ratios[target.name])
+                self.assertEqual(target.device_spec, f"{target.width}x{target.height}px@{target.dpi}dpi")
+                self.assertEqual((target.width * 160) % target.dpi, 0)
+                self.assertEqual((target.height * 160) % target.dpi, 0)
                 if target.name == "desktop":
                     self.assertGreaterEqual(target.width, 1920)
                     self.assertLessEqual(target.width, 7680)
@@ -117,6 +121,18 @@ class GenerateScreenshotsTests(unittest.TestCase):
     def test_unescape_android_string(self) -> None:
         self.assertEqual(gs.unescape_android_string(r"Tap \'Edit\'"), "Tap 'Edit'")
         self.assertEqual(gs.unescape_android_string(r'"Hello\nWorld"'), "Hello\nWorld")
+
+    def test_quit_ignores_immediate_eof(self) -> None:
+        client_sock, server_sock = socket.socketpair()
+        client = object.__new__(gs.ApksimClient)
+        client.sock = client_sock
+        client.reader = client_sock.makefile("r", encoding="utf-8", errors="replace", newline="\n")
+        client.writer = client_sock.makefile("w", encoding="utf-8", newline="\n")
+        try:
+            server_sock.close()
+            client.quit()
+        finally:
+            client.close()
 
 
 if __name__ == "__main__":
