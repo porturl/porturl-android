@@ -159,14 +159,14 @@ jobs:
             CLEAN_NOTES="${CLEAN_NOTES:0:487}..."
           fi
           
-          # Create whatsnew directory and locale files
-          mkdir -p distribution/whatsnew
+          # Create Gradle Play Publisher release notes directories
+          mkdir -p app/src/main/play/release-notes/en-US app/src/main/play/release-notes/de-DE
           # Use printf %s to avoid trailing newline which adds +1 to length
-          printf "%s" "$CLEAN_NOTES" > distribution/whatsnew/whatsnew-en-US
-          printf "%s" "$CLEAN_NOTES" > distribution/whatsnew/whatsnew-de-DE
+          printf "%s" "$CLEAN_NOTES" > app/src/main/play/release-notes/en-US/alpha.txt
+          printf "%s" "$CLEAN_NOTES" > app/src/main/play/release-notes/de-DE/alpha.txt
 
           # Double check truncation for all generated files
-          for f in distribution/whatsnew/whatsnew-*; do
+          for f in app/src/main/play/release-notes/*/alpha.txt; do
             if [ -f "$f" ]; then
               content=$(cat "$f")
               if [ ${#content} -gt 500 ]; then
@@ -192,8 +192,16 @@ jobs:
           # Update GitHub release notes
           gh release edit "$TAG" --notes "$NEW_BODY"
           
-          # Upload all artifacts (APK, AAB, checksums)
-          find . -name "*.apk" -o -name "*.aab" -o -name "checksums.txt" | xargs -I {} gh release upload "$TAG" "{}" --clobber
+          # Archive committed screenshots (including Foldable & Desktop) onto the GitHub Release
+          SCREENSHOT_DIRS=()
+          [ -d "app/src/main/play/listings" ] && find app/src/main/play/listings -name "*.png" | grep -q . && SCREENSHOT_DIRS+=("app/src/main/play/listings")
+          [ -d "docs/screenshots" ] && find docs/screenshots -name "*.png" | grep -q . && SCREENSHOT_DIRS+=("docs/screenshots")
+          if [ ${#SCREENSHOT_DIRS[@]} -gt 0 ]; then
+            zip -r "screenshots-${TAG}.zip" "${SCREENSHOT_DIRS[@]}" -x "*.md"
+          fi
+
+          # Upload all artifacts (APK, AAB, checksums, and screenshots archive if present)
+          find . -maxdepth 1 \( -name "*.apk" -o -name "*.aab" -o -name "checksums.txt" -o -name "screenshots-*.zip" \) -print0 | xargs -0 -I {} gh release upload "$TAG" "{}" --clobber
 
       - name: Publish Release (Undraft)
         env:
@@ -209,16 +217,38 @@ jobs:
           workload_identity_provider: 'projects/434707438982/locations/global/workloadIdentityPools/github/providers/github-provider'
           service_account: 'github-action-publish@august-apogee-487912-h3.iam.gserviceaccount.com'
 
-      - name: 'Upload to Google Play'
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
-        with:
-          serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
-          packageName: org.friesoft.porturl
-          releaseFiles: app-release-${{ steps.release_info.outputs.tag }}.aab
-          tracks: alpha
-          status: completed
-          releaseName: ${{ steps.release_info.outputs.tag }}
-          whatsNewDirectory: distribution/whatsnew
+      - name: Stage App Bundle for Google Play Publisher
+        env:
+          TAG: ${{ steps.release_info.outputs.tag }}
+        run: |
+          rm -rf play-bundle
+          mkdir -p play-bundle
+          cp "app-release-${TAG}.aab" play-bundle/
+          ls -la play-bundle/
+
+      - name: Upload App Bundle & Release Notes to Google Play (GPP)
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.auth.outputs.credentials_file_path }}
+          RELEASE_NAME: ${{ steps.release_info.outputs.tag }}
+        run: |
+          chmod +x gradlew
+          RELEASE_NAME="${RELEASE_NAME:0:50}"
+          ./gradlew :app:publishReleaseBundle \
+            --artifact-dir play-bundle \
+            --track alpha \
+            --release-status completed \
+            --release-name "$RELEASE_NAME" \
+            --no-daemon
+
+      - name: Upload Store Listing Screenshots to Google Play (GPP)
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.auth.outputs.credentials_file_path }}
+        run: |
+          if [ -d "app/src/main/play/listings" ] && find app/src/main/play/listings -name "*.png" | grep -q .; then
+            ./gradlew :app:publishReleaseListing --no-daemon
+          else
+            echo "ℹ️ No Play Store screenshots found in app/src/main/play/listings/; skipping listing upload."
+          fi
 
       - name: Label PR as Published
         env:

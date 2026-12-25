@@ -14,6 +14,11 @@ on:
         required: false
         default: false
         type: boolean
+      update_screenshots:
+        description: 'Regenerate and commit app screenshots'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   # Group workflows by ref (branch or PR number).
@@ -295,8 +300,8 @@ jobs:
       always() &&
       needs.build.result == 'success' &&
       (github.ref == 'refs/heads/main' || github.event.inputs.force_snapshot == 'true') &&
-      (github.event_name == 'workflow_dispatch' || !startsWith(github.event.head_commit.message, 'chore(main): release '))
-    timeout-minutes: 10
+      (github.event_name == 'workflow_dispatch' || (!startsWith(github.event.head_commit.message, 'chore(main): release ') && !startsWith(github.event.head_commit.message, 'chore(screenshots): ')))
+    timeout-minutes: 15
     permissions:
       contents: write
       packages: write
@@ -308,6 +313,18 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          java-version: ${{ env.JAVA_VERSION }}
+          distribution: ${{ env.JAVA_DISTRIBUTION }}
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6
+        with:
+          cache-read-only: true
+          cache-cleanup: on-success
 
       - name: Download App Bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
@@ -353,8 +370,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # Create whatsnew directory
-          mkdir -p distribution/whatsnew
+          # Create Gradle Play Publisher release notes directories
+          mkdir -p app/src/main/play/release-notes/en-US app/src/main/play/release-notes/de-DE
           
           # Find the Release Please PR
           PR_JSON=$(gh pr list --label "autorelease: pending" --state open --json body,title --limit 1)
@@ -389,12 +406,12 @@ jobs:
           fi
           
           # Create locale-specific files from the temp notes
-          cp notes.tmp distribution/whatsnew/whatsnew-en-US
-          cp notes.tmp distribution/whatsnew/whatsnew-de-DE
+          cp notes.tmp app/src/main/play/release-notes/en-US/internal.txt
+          cp notes.tmp app/src/main/play/release-notes/de-DE/internal.txt
           rm notes.tmp
           
           # Truncate to 500 chars (Google Play limit)
-          for f in distribution/whatsnew/whatsnew-*; do
+          for f in app/src/main/play/release-notes/*/internal.txt; do
             if [ -f "$f" ]; then
               content=$(cat "$f")
               if [ ${#content} -gt 490 ]; then
@@ -404,7 +421,7 @@ jobs:
           done
           
           echo "Generated release notes:"
-          cat distribution/whatsnew/whatsnew-en-US
+          cat app/src/main/play/release-notes/en-US/internal.txt
 
       - name: Prepare release assets
         run: |
@@ -489,24 +506,129 @@ jobs:
           workload_identity_provider: 'projects/434707438982/locations/global/workloadIdentityPools/github/providers/github-provider'
           service_account: 'github-action-publish@august-apogee-487912-h3.iam.gserviceaccount.com'
 
-      - name: 'Upload to Google Play'
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
-        with:
-          serviceAccountJson: ${{ steps.auth.outputs.credentials_file_path }}
-          packageName: org.friesoft.porturl
-          releaseFiles: artifacts/**/*.aab
-          tracks: internal
-          status: completed
-          releaseName: ${{ needs.build.outputs.versionName }}
-          whatsNewDirectory: distribution/whatsnew
+      - name: Stage App Bundle for Google Play Publisher
+        run: |
+          rm -rf play-bundle
+          mkdir -p play-bundle
+          find artifacts -name "*.aab" -exec cp {} play-bundle/ \;
+          ls -la play-bundle/
+
+      - name: Upload to Google Play (GPP)
+        env:
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ steps.auth.outputs.credentials_file_path }}
+          RELEASE_NAME: ${{ needs.build.outputs.versionName }}
+        run: |
+          chmod +x gradlew
+          RELEASE_NAME="${RELEASE_NAME:0:50}"
+          ./gradlew :app:publishReleaseBundle \
+            --artifact-dir play-bundle \
+            --track internal \
+            --release-status completed \
+            --release-name "$RELEASE_NAME" \
+            --no-daemon
 
   # =================================================================
-  #           📢 4. NOTIFICATION & CLEANUP
+  #           📸 4. GENERATE & COMMIT SCREENSHOTS (main / dispatch)
+  # =================================================================
+  screenshots:
+    name: 📸 Generate Screenshots
+    runs-on: ubuntu-latest
+    needs: [validate, build]
+    if: |
+      always() &&
+      needs.build.result == 'success' &&
+      (
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+         !startsWith(github.event.head_commit.message, 'chore(main): release ') &&
+         !startsWith(github.event.head_commit.message, 'chore(screenshots): ')) ||
+        (github.event_name == 'workflow_dispatch' &&
+         (github.event.inputs.update_screenshots == 'true' || github.event.inputs.force_snapshot == 'true'))
+      )
+    timeout-minutes: 25
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout main branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Download APK
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: app-apk-${{ needs.build.outputs.commitSha }}
+          path: artifacts/
+
+      - name: Locate release APK
+        id: apk
+        run: |
+          APK_PATH=$(find artifacts -name "*-release.apk" | head -1)
+          if [ -z "$APK_PATH" ]; then
+            echo "❌ No release APK found in artifacts/"
+            exit 1
+          fi
+          echo "path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "Using APK: $APK_PATH"
+
+      - name: Install oxipng (best effort)
+        run: |
+          if command -v oxipng >/dev/null 2>&1; then
+            exit 0
+          fi
+          if sudo apt-get update -qq && sudo apt-get install -y -qq oxipng; then
+            echo "✅ Installed oxipng via apt"
+          else
+            echo "⚠️ oxipng unavailable; continuing without PNG optimization"
+          fi
+
+      - name: Generate screenshots with aglose/apksim
+        run: |
+          python3 scripts/generate-screenshots.py \
+            --apk "${{ steps.apk.outputs.path }}" \
+            --jobs 2
+
+      - name: Upload screenshots artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: screenshots-${{ needs.build.outputs.commitSha }}
+          path: |
+            app/src/main/play/listings/
+            docs/screenshots/
+          retention-days: 14
+
+      - name: Commit and push updated screenshots to main
+        run: |
+          if [ -z "$(git status --porcelain app/src/main/play/listings docs/screenshots)" ]; then
+            echo "✅ Screenshots unchanged — nothing to commit."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/main/play/listings docs/screenshots
+          git commit -m "chore(screenshots): update automated app screenshots [skip ci]"
+
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              echo "✅ Pushed updated screenshots to main."
+              exit 0
+            fi
+            echo "⚠️ Push failed (attempt $attempt); rebasing on origin/main..."
+            git pull --rebase origin main
+          done
+          echo "❌ Failed to push screenshots after 3 attempts."
+          exit 1
+
+  # =================================================================
+  #           📢 5. NOTIFICATION & CLEANUP
   # =================================================================
   notify:
     name: 📢 Notify & Clean Up
     runs-on: ubuntu-latest
-    needs: [validate, build, release-snapshot]
+    needs: [validate, build, release-snapshot, screenshots]
     if: always()
     timeout-minutes: 5
 
@@ -543,6 +665,10 @@ jobs:
           
             if [[ "${{ needs.release-snapshot.result }}" == "success" ]]; then
               echo "- Snapshot Release: [Created](https://github.com/${{ github.repository }}/releases/tag/${{ needs.release-snapshot.outputs.snapshotTag }})" >> $GITHUB_STEP_SUMMARY
+            fi
+
+            if [[ "${{ needs.screenshots.result }}" != "skipped" ]]; then
+              echo "- Screenshots: ${{ needs.screenshots.result }}" >> $GITHUB_STEP_SUMMARY
             fi
           fi
           

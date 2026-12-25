@@ -1,3 +1,9 @@
+import com.github.triplet.gradle.androidpublisher.ReleaseStatus
+import com.github.triplet.gradle.androidpublisher.ResolutionStrategy
+import com.github.triplet.gradle.play.PlayPublisherExtension
+import org.gradle.api.NamedDomainObjectContainer
+import org.gradle.api.plugins.ExtensionAware
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.ksp)
@@ -5,6 +11,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.compose.compiler)
     alias(libs.plugins.openapi.generator)
+    alias(libs.plugins.gradle.play.publisher)
     id("kotlin-parcelize")
 }
 
@@ -137,6 +144,21 @@ android {
         compose = true
         buildConfig = true
     }
+
+    (this as ExtensionAware).extensions.configure<NamedDomainObjectContainer<PlayPublisherExtension>>("playConfigs") {
+        register("release") {
+            enabled.set(true)
+        }
+    }
+}
+
+play {
+    enabled.set(false)
+    useApplicationDefaultCredentials.set(true)
+    defaultToAppBundles.set(true)
+    track.set("internal")
+    releaseStatus.set(ReleaseStatus.COMPLETED)
+    resolutionStrategy.set(ResolutionStrategy.FAIL)
 }
 
 dependencies {
